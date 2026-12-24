@@ -122,7 +122,13 @@ Weights blob `nnedi3_weights.bin` (13,574,928 B, md5 `5c97e25c4a7277d06d3e385137
   barrier per plane lets one plane's few long invocations hold up the next. 4:2:0
   gains 1.1-1.8x at 360p and up to 1.2x at 1080p on an RTX 5070 Ti, 3060 and 2080
   Ti, and as much on a Radeon 860M; luma clips are level.
-- Per frame: one scratch, two indirect structs per plane with the count behind the
+- **field > 1 puts both outputs of a source frame into one submission** while the
+  GPU is behind (`pair_enter`): from four unfinished submissions on, until it has
+  finished them all. The second request takes the finished frame. Only after a pair
+  had both outputs requested, so `[::2]` never pays; at most two frames are held that
+  nobody has asked for yet, each for at most 64 requests. The recording thread waits for nobody, the other one
+  only for it. field 0 and 1, and so dh and the AA filters, take the old path.
+- Per output: one scratch, two indirect structs per plane with the count behind the
   first, then one word per group. Creation caps it by `maxStorageBufferRange` and
   VRAM/8. Grids fold into Y past the X limit, in both kernels.
 
@@ -152,6 +158,36 @@ second of standalone loops, as a share of the same loop with literal weights:
   9% of a uniform buffer in a standalone loop, with no difference in the filter. It
   folds an offset into the load only where it knows the index cannot wrap, hence
   the mask on `own`.
+
+### Short lists
+
+- **Submissions never overlap** on the core's one queue: each ends with a signal
+  that waits for all of it. RTX 5090, 1080p luma, first settings: an empty one takes
+  6 us, one group of pixels keeps the predictor busy for 32 us, a frame without any
+  takes 17.5 us alone and 6.5 us with seven others.
+- Two frames in one submission, standalone loop, us per frame, one to two: nearly
+  no network pixels 48 to 26 (5090), 54 to 32 (5070 Ti), 121 to 76 (3060), 88 to 56
+  (2080 Ti); at 8.3% 159 to 144, 322 to 300, 1100 to 1062, 645 to 627.
+- Whole filter, field=3, 16 requests, u16 luma in VRAM, us per frame without and with
+  pairs, then vszip 25:
+
+  | Network pixels | RTX 5090 | RTX 5070 Ti | RTX 5070 | RTX 3060 | RTX 2080 Ti |
+  |---|---|---|---|---|---|
+  | nearly none | 49, 27, 50 | 54, 34, 64 | 60, 37, 77 | 161, 79, 204 | 80, 57, 132 |
+  | 0.6% | 51, 31, 57 | 60, 55, 74 | 68, 61, 99 | 212, 143, 262 | 101, 92, 155 |
+  | 2.4% (README) | 66, 56, 81 | 125, 109, 149 | 164, 150, 212 | 410, 361, 520 | 232, 220, 319 |
+
+  Level with four requests or one, where the GPU is not behind, and with a download.
+- **A download behind the filter leaves two or three frames in flight** (the core has
+  four slots for them). Pairs then let the GPU run dry before half of the
+  submissions: 338 to 377 us at 8.3% on the 5070 Ti, 0.88x on the 5090. Hence
+  `gpu_behind`. Starting at two or three unfinished submissions gains another 3-6%
+  without a download and costs the 5070 Ti as much with one.
+- Two frames ahead are as fast as four, 27 us on a nearly flat picture on the 5090.
+  Counting those whose request is already waiting makes it 39 us and saves nothing:
+  they are allocated either way.
+- A second compute queue in the core would do as much as pairs, for every filter
+  and field: 51 to 28 us at 0.6% on the 5090.
 
 ### Tensor cores
 
@@ -212,8 +248,7 @@ second of standalone loops, as a share of the same loop with literal weights:
   validated (the core sizes subsampled planes as `(2h)>>s`); `dh` height past
   `INT32_MAX/2` refused before doubling. The prescreen grid must cover
   `ceil(width/4)` groups per row, never `ceil(width*rows/4)`.
-- **Dead ends:** predict over-launch (exiting subgroups still gather);
-  output-frame batching (flat).
+- **Dead ends:** predict over-launch (exiting subgroups still gather).
 
 ## Open work
 
@@ -260,7 +295,13 @@ second of standalone loops, as a share of the same loop with literal weights:
 - **One pipeline for all list lengths in the lane-per-group form**: with the long
   one's subgroups a nearly flat clip is 1.3x slower at 360p and 1.1x at 1080p on a
   Radeon 860M, with the short one's 1080p footage is 1.1x slower.
-- **Counters reset by the host** to save the first barrier: no change.
+- **Several subgroups for the neurons of short lists only**: 1.1-1.7x up to 150
+  groups of pixels (0.05%) on every card, but at 0.6% it halves the 3060's speed, and
+  with pairs nothing is left from 400 groups on. It also sums in another order.
+- **The next frame's prescreener beside this one's predictor**: 32 us a frame with
+  four in a submission, 22 with all of them side by side (5090, 0.6%).
+- **Counters reset by the host** to save the first barrier: no change, on the 5090
+  either.
 - **Cooperative vectors with more than 64 sums per product**: up to nine times
   slower at 512 on Turing, three on Blackwell. Int8 ones are no faster than half.
 
@@ -271,7 +312,8 @@ Knobs in `nnedi3.cpp`; `VSFEEL_DEBUG`/`VSFEEL_TRACE` global.
 - `VSFEEL_NNEDI3_GPUTRACE=<frame>` — stamps (stage/pre/pred/publish; default 100;
   gated on `timestampValidBits`; `VSFEEL_NNEDI3_TSTAMP` alias works). Use a gray
   clip: the planes of others overlap.
-  `VSFEEL_NNEDI3_TIMING=1` — host split.
+  `VSFEEL_NNEDI3_TIMING=1` — host split per submission; fewer submissions than
+  outputs means pairs.
 - `VSFEEL_NNEDI3_STAGE=1|0` (private copy of the source; default 0),
   `VSFEEL_NNEDI3_OSTAGE=1|0` (private publish copy; default 0).
 - `VSFEEL_NNEDI3_PER_NEURON=1|0` — the predictor (needs 32-wide subgroups).

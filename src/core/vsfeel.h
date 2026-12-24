@@ -1139,6 +1139,17 @@ inline std::string gpu_make_buffer(const GPUDevice & g, VSCore * core,
     return {};
 }
 
+// Whether the GPU has submissions waiting, so that a filter may compute ahead: from
+// `start` unfinished ones on, until it has finished them all. `behind` is the last
+// answer.
+inline bool gpu_behind(const GPUDevice & g, VkSemaphore timeline,
+                       uint64_t submitted, uint64_t start, bool behind) {
+    uint64_t done = 0;
+    return g.vk->vkGetSemaphoreCounterValue(g.device, timeline, &done) ==
+               VK_SUCCESS &&
+           done < submitted && (behind || submitted - done >= start);
+}
+
 // Device local buffer that lives exactly as long as the recording it was made
 // for: handed to the context, destroyed when that submission is known complete.
 inline std::string gpu_frame_buffer(const GPUDevice & g, VSCore * core,

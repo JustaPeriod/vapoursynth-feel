@@ -26,7 +26,9 @@ Self-consistency (determinism across runs, multi-stream == single) is exact.
 Run from the repository root:  tools/test.sh tests/test_nnedi3.py -q
 """
 
+import gc
 import json
+import re
 import textwrap
 
 import numpy as np
@@ -504,6 +506,53 @@ def test_nnedi3_parallel_load_consistent(clip_gray16):
         assert np.abs(got[n].astype(np.int32) - expect.astype(np.int32)).max() == 0, (
             f"parallel/serial mismatch at frame {n}"
         )
+
+
+def _submissions(capfd):
+    gc.collect()  # a filter reports when it is freed
+    return sum(int(n) for n in re.findall(r"submissions=(\d+)", capfd.readouterr().err))
+
+
+@pytest.mark.parametrize("field", [2, 3])
+def test_nnedi3_pairs_equal_single_frames(clip_yuv420p16, field, capfd, monkeypatch):
+    """While the GPU is behind, one submission makes both outputs of a source
+    frame. No request order may show that, nor a field order that changes."""
+    monkeypatch.setenv("VSFEEL_NNEDI3_TIMING", "1")
+    # The core queues as many submissions as it has threads, and two or three are
+    # not enough to be behind.
+    monkeypatch.setattr(vs.core, "num_threads", max(8, vs.core.num_threads))
+    n = clip_yuv420p16.num_frames
+    fields = [clip_yuv420p16.std.SetFieldBased(i) for i in range(3)]
+    clip = vs.core.std.Splice([f[i * n // 3 : (i + 1) * n // 3] for i, f in enumerate(fields)])
+    # Slow enough that the requests outrun the GPU.
+    kwargs = {"field": field, "nsize": 3, "nns": 4, "qual": 2, "pscrn": 0}
+    alone = _run(clip, **kwargs)
+    expect = [alone.get_frame(i) for i in range(2 * n)]
+    del alone
+    assert _submissions(capfd) == 2 * n, "a request that waits for its frame computes one"
+
+    order = [*range(20), 41, 40, 43, 42, *range(20, 40), 47, 45, 46, 44]
+    assert sorted(order) == list(range(2 * n))
+    raw = vs.core.vsfeel.NNEDI3(clip, **kwargs)
+    raw.std.SetVideoCache(mode=1, fixedsize=1, maxsize=2 * n)
+    for frame in [raw.get_frame_async(i) for i in order]:
+        frame.result().close()
+    got = cpu_node(raw)
+    for i, a in enumerate(expect):
+        b = got.get_frame(i)
+        assert dict(a.props) == dict(b.props), f"frame {i}"
+        for p in range(3):
+            assert np.array_equal(_plane(a, p), _plane(b, p)), f"frame {i}, plane {p}"
+        b.close()
+    del raw, got, b
+    assert _submissions(capfd) < 2 * n, "no pair was made"
+
+    # A script that drops every other frame never pays for a pair.
+    even = vs.core.vsfeel.NNEDI3(clip, **kwargs)[::2]
+    for frame in [even.get_frame_async(i) for i in range(n)]:
+        frame.result().close()
+    del even, frame
+    assert _submissions(capfd) == n
 
 
 def test_nnedi3_f16_deterministic(clip_grayh):

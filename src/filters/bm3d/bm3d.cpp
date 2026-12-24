@@ -1954,21 +1954,6 @@ static const VSFrame * temporalFrame(BM3DData * d, int n, int req_lo,
     return nullptr;
 }
 
-// Whether the GPU has work waiting, so that matching the next centre early pays:
-// from two unfinished submissions on, until it has finished them all. With only
-// two frames in flight the extra matching would delay the one being waited for.
-static bool gpu_behind(BM3DData & d) {
-    uint64_t done = 0;
-    if (d.gpu->vk->vkGetSemaphoreCounterValue(d.gpu->device, d.timeline,
-                                              &done) != VK_SUCCESS ||
-        done >= d.submitted) {
-        d.behind = false;
-    } else if (d.submitted - done > 1) {
-        d.behind = true;
-    }
-    return d.behind;
-}
-
 static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
                                           void * instanceData,
                                           void ** frameData,
@@ -1999,9 +1984,12 @@ static const VSFrame * VS_CC BM3DGetFrame(int n, int activationReason,
                 lo = std::max(0, *d->pending.lower_bound(at) - 2 * r);
                 // The other requests need not be here: with a download behind
                 // the filter most threads wait there for a finished frame.
-                const bool behind = gpu_behind(*d);
+                // With only one unfinished submission the extra matching would
+                // delay the frame being waited for.
+                d->behind = gpu_behind(*d->gpu, d->timeline, d->submitted, 2,
+                                       d->behind);
                 if (d->match_ahead && d->failed.count(n) == 0 &&
-                    (behind || d->pending.size() > 1)) {
+                    (d->behind || d->pending.size() > 1)) {
                     hi = std::min(hi + 1, d->nframes - 1);
                 }
             }

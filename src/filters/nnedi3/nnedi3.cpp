@@ -2,15 +2,18 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <numbers>
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -463,6 +466,15 @@ struct Nnedi3Probe {
     std::atomic<int> armed { 0 };
 };
 
+// The two outputs of one source frame under field > 1.
+struct Nnedi3Pair {
+    int second {};      // the output that was not requested first
+    bool closed {};     // by now it was
+    bool busy {};       // the first request is computing it too
+    VSFrame * frame {}; // ready for its request
+    uint64_t opened {}; // request counter, which no other pair has
+};
+
 struct Nnedi3Data {
     VSNode * node {};
     const VSVideoInfo * vi {};
@@ -490,7 +502,7 @@ struct Nnedi3Data {
     std::array<Nnedi3Plane, 3> planes {};
     VSGPUExecPool * pool {};
 
-    // VSFEEL_NNEDI3_TIMING=1: per-frame host stage split. Under the API the
+    // VSFEEL_NNEDI3_TIMING=1: host stage split per submission. Under the API the
     // host side is only acquire/record/submit, but the split still says
     // whether the frame is host- or GPU-bound.
     bool host_timing { false };
@@ -500,6 +512,18 @@ struct Nnedi3Data {
     // Publish the output plane through a private copy; off with
     // VSFEEL_NNEDI3_OSTAGE=0.
     bool ostage { true };
+
+    // Open pairs (see "Pairs of outputs" below): whether both outputs of the last
+    // one were requested, and whether the GPU is behind (see gpu_behind) with the
+    // submissions on the pool's timeline.
+    bool in_pairs {};
+    bool behind {};
+    uint64_t requests {};
+    std::atomic<uint64_t> submitted {}; // value of the last submission
+    VkSemaphore timeline {};
+    std::vector<Nnedi3Pair> pairs;
+    std::mutex pair_lock;
+    std::condition_variable pair_ready;
 
     std::atomic<uint64_t> ht_acquire_ns {}, ht_record_ns {}, ht_submit_ns {},
         ht_total_ns {}, ht_n {};
@@ -513,13 +537,14 @@ struct Nnedi3Data {
     ~Nnedi3Data() {
         if (host_timing && ht_n.load()) {
             const double n = static_cast<double>(ht_n.load());
-            fprintf(stderr,
-                    "[nnedi3-timing] frames=%.0f per-frame us: acquire=%7.1f "
-                    "record=%7.1f submit=%7.1f total=%7.1f\n",
-                    n, ht_acquire_ns.load() / 1000.0 / n,
-                    ht_record_ns.load() / 1000.0 / n,
-                    ht_submit_ns.load() / 1000.0 / n,
-                    ht_total_ns.load() / 1000.0 / n);
+            fprintf(
+                stderr,
+                "[nnedi3-timing] submissions=%.0f, us for each: acquire=%7.1f "
+                "record=%7.1f submit=%7.1f total=%7.1f\n",
+                n, ht_acquire_ns.load() / 1000.0 / n,
+                ht_record_ns.load() / 1000.0 / n,
+                ht_submit_ns.load() / 1000.0 / n,
+                ht_total_ns.load() / 1000.0 / n);
             fprintf(stderr,
                     "[nnedi3-timing] record split us: fills=%.1f declare=%.1f "
                     "| per plane: bind=%.1f stage_in=%.1f stage_out=%.1f "
@@ -637,6 +662,98 @@ static void barrier_prescreen_to_predict(const GPUDevice & g,
 }
 
 // ---------------------------------------------------------------------------
+// Pairs of outputs
+// ---------------------------------------------------------------------------
+//
+// field > 1 makes two outputs of one source frame. A submission starts when the
+// one before it has ended, and on a picture with few network pixels most of its
+// time is waiting for one long invocation, so two outputs in one submission take
+// hardly longer than one. The rules are those of EEDI3's batches, without inputs
+// to plan:
+//
+//  - The first request of a pair computes both outputs while the GPU is behind,
+//    and only after another pair had both requested: a script that drops every
+//    other frame never pays for them.
+//  - A thread waits only on a busy pair, whose owner already holds its input and
+//    never waits here itself, so the wait always ends.
+//  - The pair owns the frame until its request takes it. One that nobody came for
+//    goes after kPairPatience requests, or with the filter.
+
+// Frames ahead of their request. One with a request waiting is no longer ahead.
+constexpr int kFramesAhead = 2;
+constexpr uint64_t kPairPatience = 64;
+// With a download behind the filter only two or three submissions are unfinished,
+// and there the GPU ran dry between pairs, up to 1.17x slower.
+constexpr uint64_t kPairsBehind = 4;
+
+// Returns output n if the first request of its pair computed it. Else the caller
+// has to, and its partner too if `both` is set, which pair_done() then takes.
+static VSFrame * pair_enter(Nnedi3Data * d, const int n, bool & both,
+                            const VSAPI * vsapi) {
+    std::vector<VSFrame *> stale;
+    VSFrame * ready = nullptr;
+    {
+        std::unique_lock lock(d->pair_lock);
+        ++d->requests;
+        std::erase_if(d->pairs, [&](const Nnedi3Pair & p) {
+            const bool drop = !p.busy && d->requests - p.opened > kPairPatience;
+            if (drop && p.frame) {
+                stale.push_back(p.frame);
+                d->in_pairs = false;
+            }
+            return drop;
+        });
+        const auto it = std::ranges::find(
+            d->pairs, n / 2, [](const Nnedi3Pair & p) { return p.second / 2; });
+        if (it == d->pairs.end()) {
+            if (d->in_pairs) {
+                d->behind = gpu_behind(*d->gpu, d->timeline, d->submitted,
+                                       kPairsBehind, d->behind);
+                both =
+                    d->behind &&
+                    std::ranges::count_if(d->pairs, [](const Nnedi3Pair & p) {
+                        return !p.closed && (p.busy || p.frame);
+                    }) < kFramesAhead;
+            }
+            d->pairs.push_back(
+                { .second = n ^ 1, .busy = both, .opened = d->requests });
+        } else if (it->second == n && !it->closed) {
+            it->closed = true;
+            d->in_pairs = true;
+            // This very pair: it can expire before a late thread wakes, and
+            // these two outputs open another one.
+            const auto own = [&, opened = it->opened] {
+                return std::ranges::find(d->pairs, opened, &Nnedi3Pair::opened);
+            };
+            d->pair_ready.wait(lock, [&] {
+                const auto p = own();
+                return p == d->pairs.end() || !p->busy;
+            });
+            if (const auto p = own(); p != d->pairs.end()) {
+                ready = std::exchange(p->frame, nullptr);
+            }
+        }
+        // Else an output requested again, which is computed alone.
+    }
+    for (VSFrame * f : stale) {
+        vsapi->freeFrame(f);
+    }
+    return ready;
+}
+
+// Hands over the second output of a busy pair, null if it was not computed.
+static void pair_done(Nnedi3Data * d, const int second, VSFrame * frame) {
+    {
+        std::lock_guard lock(d->pair_lock);
+        const auto it =
+            std::ranges::find(d->pairs, second, &Nnedi3Pair::second);
+        it->frame = frame;
+        it->busy = false;
+    }
+    d->pair_ready.notify_all();
+}
+
+// ---------------------------------------------------------------------------
 // Frame processing
 // ---------------------------------------------------------------------------
 
@@ -662,13 +779,39 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         return nullptr;
     }
 
+    // A second output is computed ahead of its request (`both`). The probe times
+    // one frame, so it does without.
+    bool both = false;
+    if (d->field > 1 && !d->gpu_trace) {
+        if (VSFrame * ready = pair_enter(d, n, both, vsapi)) {
+            return ready;
+        }
+    }
+
     const int numPlanes = d->vi->format.numPlanes;
     const VSFrame * src =
         vsfeel_get_frame(vsapi, sn, d->node, frameCtx, "NNEDI3",
                          "the source frame could not be fetched", d->gpu.get());
     if (!src) {
+        if (both) {
+            pair_done(d, n ^ 1, nullptr);
+        }
         return nullptr;
     }
+
+    // What one output takes. The planes' dispatches touch disjoint buffers.
+    struct Bound {
+        VkBuffer src {}, dst {};
+        std::array<int32_t, 6> push {};
+        VSVulkanPlaneInfo out {};
+        GpuBuffer out_stage {};
+    };
+    struct Output {
+        VSFrame * dst {};
+        GpuBuffer scratch {};
+        std::array<Bound, 3> bound {};
+    };
+    std::array<Output, 2> outputs {};
 
     // Output frame: every plane is fresh when all are processed; otherwise the
     // unprocessed planes share the source's, producer pairs and all.
@@ -682,19 +825,14 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
     const VSFrame * fr[] = { d->process[0] ? nullptr : src,
                              d->process[1] ? nullptr : src,
                              d->process[2] ? nullptr : src };
-    VSFrame * dst =
-        all_process
-            ? d->gpu->api->newGPUVideoFrame(&d->vi_out.format, d->vi_out.width,
-                                            d->vi_out.height, src, core)
-            : vsapi->newVideoFrame2(&d->vi_out.format, d->vi_out.width,
-                                    d->vi_out.height, fr, pl, src, core);
-    if (!dst) {
-        vsfeel_trace_error("NNEDI3", n, "failed to allocate the output frame",
-                           d->gpu.get());
-        vsapi->setFilterError("NNEDI3: failed to allocate the output frame",
-                              frameCtx);
-        vsapi->freeFrame(src);
-        return nullptr;
+    for (int i = 0; i < 1 + both; ++i) {
+        outputs[i].dst =
+            all_process
+                ? d->gpu->api->newGPUVideoFrame(&d->vi_out.format,
+                                                d->vi_out.width,
+                                                d->vi_out.height, src, core)
+                : vsapi->newVideoFrame2(&d->vi_out.format, d->vi_out.width,
+                                        d->vi_out.height, fr, pl, src, core);
     }
 
     // Source field parity, mirroring the references: parity == 1 keeps the
@@ -726,7 +864,7 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         } else {
             parity = d->field == 0 ? 1 : 0;
         }
-        parity = !!parity;
+        parity = !!parity; // the partner has the other one
     }
 
     vsfeel_trace_frame_begin();
@@ -743,25 +881,32 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         }
         vsfeel_trace_error("NNEDI3", n, message, d->gpu.get());
         vsapi->setFilterError(("NNEDI3: " + message).c_str(), frameCtx);
-        vsapi->freeFrame(dst);
+        for (const Output & o : outputs) {
+            vsapi->freeFrame(o.dst);
+        }
         vsapi->freeFrame(src);
+        if (both) {
+            pair_done(d, n ^ 1, nullptr);
+        }
         return nullptr;
     };
     if (!ctx) {
         return fail("could not acquire a recording context: "s + errbuf);
     }
+    if (!outputs[0].dst || (both && !outputs[1].dst)) {
+        return fail("failed to allocate the output frame");
+    }
     auto t1 = d->host_timing ? std::chrono::steady_clock::now()
                              : std::chrono::steady_clock::time_point {};
 
     // The rejected-pixel list and the indirect struct: one transient buffer
-    // per frame, retired by the submission (the pool's size buckets make the
+    // per output, retired by the submission (the pool's size buckets make the
     // per-frame allocation cheap). pscrn=0 needs neither.
-    GpuBuffer scratch {};
-    if (d->use_list) {
-        if (const auto e =
-                gpu_frame_buffer(*d->gpu, core, ctx, d->scratch_bytes, scratch,
-                                 VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-                                     VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+    for (int i = 0; i < 1 + both && d->use_list; ++i) {
+        if (const auto e = gpu_frame_buffer(
+                *d->gpu, core, ctx, d->scratch_bytes, outputs[i].scratch,
+                VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                    VK_BUFFER_USAGE_TRANSFER_DST_BIT);
             !e.empty()) {
             return fail("scratch buffer: " + e);
         }
@@ -807,8 +952,10 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
             }
             return r;
         }();
-        d->gpu->vk->vkCmdUpdateBuffer(cmd, scratch.buffer, 0, sizeof(reset),
-                                      reset.data());
+        for (int i = 0; i < 1 + both; ++i) {
+            d->gpu->vk->vkCmdUpdateBuffer(cmd, outputs[i].scratch.buffer, 0,
+                                          sizeof(reset), reset.data());
+        }
         barrier_transfer_to_compute(*d->gpu, cmd);
     }
 
@@ -818,25 +965,21 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
                             d->tables.buffer, VK_WHOLE_SIZE, 1);
 
     // Plane dispatches touch disjoint buffers (and disjoint scratch regions),
-    // so the planes run side by side: all prescreens, one barrier, all
-    // predictors.
-    struct Bound {
-        VkBuffer src {}, dst {};
-        std::array<int32_t, 6> push {};
-        VSVulkanPlaneInfo out {};
-        GpuBuffer out_stage {};
-    };
-    std::array<Bound, 3> bound {};
-    const auto bind = [&](const Bound & b) {
+    // so the planes of both outputs run side by side: all prescreens, one
+    // barrier, all predictors.
+    const auto bind = [&](const Output & o, int p) {
+        const Bound & b = o.bound[p];
         // The scratch slot has a stand-in where pscrn=0 reads nothing.
         const VkBuffer buffers[4] { b.src, b.dst,
-                                    d->use_list ? scratch.buffer : b.src,
+                                    d->use_list ? o.scratch.buffer : b.src,
                                     d->weights.buffer };
         gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 4);
         gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, b.push.data(),
                            sizeof(b.push));
     };
-    for (int p = 0; p < numPlanes; ++p) {
+    for (int j = 0; j < numPlanes * (1 + both); ++j) {
+        const int i = j / numPlanes, p = j % numPlanes;
+        Output & o = outputs[i];
         if (!d->process[p]) {
             continue;
         }
@@ -852,7 +995,7 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
             return fail(e);
         }
         VSVulkanPlaneInfo dp {};
-        if (d->gpu->api->getGPUPlane(dst, p, &dp)) {
+        if (d->gpu->api->getGPUPlane(o.dst, p, &dp)) {
             return fail("output plane " + std::to_string(p) +
                         " is not GPU resident");
         }
@@ -863,7 +1006,7 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         const int src_stride =
             static_cast<int>(vsapi->getStride(src, p) / d->elem_bytes);
         const int dst_stride =
-            static_cast<int>(vsapi->getStride(dst, p) / d->elem_bytes);
+            static_cast<int>(vsapi->getStride(o.dst, p) / d->elem_bytes);
         rt_lap(kLapBind); // plane fetch, range checks and strides
 
         // Both kernels read the source in place or from a private device-local
@@ -902,16 +1045,16 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         // max_grid_x rides along so the compaction can cap X and publish the Y
         // extent it folded into; clamped to INT32_MAX so the int32 push word
         // round-trips (devices may report an X limit of 2^32-1).
-        bound[p] = {
+        o.bound[p] = {
             src_buffer,
             dst_buffer,
-            { cfg.list_elem, src_stride, dst_stride, parity, p * 8,
+            { cfg.list_elem, src_stride, dst_stride, parity ^ i, p * 8,
               static_cast<int32_t>(std::min<uint32_t>(
                   d->gpu->limits.maxComputeWorkGroupCount[0], INT32_MAX)) },
             dp,
             out_stage
         };
-        bind(bound[p]);
+        bind(o, p);
         d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                       cfg.pre_pipeline);
         d->gpu->vk->vkCmdDispatch(cmd, cfg.pre_grid_x, cfg.pre_grid_y, 1);
@@ -928,12 +1071,14 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         // still pay the window gather -- so the exact indirect grid stays.)
         barrier_prescreen_to_predict(*d->gpu, cmd);
     }
-    for (int p = 0; p < numPlanes; ++p) {
+    for (int j = 0; j < numPlanes * (1 + both); ++j) {
+        const Output & o = outputs[j / numPlanes];
+        const int p = j % numPlanes;
         if (!d->process[p]) {
             continue;
         }
         const auto & cfg = d->planes[p];
-        bind(bound[p]);
+        bind(o, p);
         for (size_t i = 0; i < cfg.pred_pipelines.size(); ++i) {
             if (!cfg.pred_pipelines[i]) {
                 continue;
@@ -942,7 +1087,7 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
                                           cfg.pred_pipelines[i]);
             if (d->use_list) {
                 d->gpu->vk->vkCmdDispatchIndirect(
-                    cmd, scratch.buffer,
+                    cmd, o.scratch.buffer,
                     (static_cast<VkDeviceSize>(p) * 2 + i) * 16);
             } else {
                 d->gpu->vk->vkCmdDispatch(cmd, cfg.pred_grid_direct_x,
@@ -956,8 +1101,8 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
         // Every plane that reaches here is processed (the loop head skips the
         // rest), so the output stage always has a full plane to publish.
         if (d->ostage) {
-            gpu_out_stage_commit(*d->gpu, cmd, bound[p].out_stage,
-                                 bound[p].out);
+            gpu_out_stage_commit(*d->gpu, cmd, o.bound[p].out_stage,
+                                 o.bound[p].out);
         }
         if (gputrace && p == probe_plane) {
             d->gpu->vk->vkCmdWriteTimestamp2(
@@ -979,9 +1124,10 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
     // and publishes the output planes' producers; frames stay alive until the
     // submission completes.
     d->gpu->api->gpuExecReadsFrame(ctx, src);
-    for (int p = 0; p < numPlanes; ++p) {
-        if (d->process[p] || d->dh) {
-            d->gpu->api->gpuExecWritesPlane(ctx, dst, p);
+    for (int j = 0; j < numPlanes * (1 + both); ++j) {
+        if (d->process[j % numPlanes] || d->dh) {
+            d->gpu->api->gpuExecWritesPlane(ctx, outputs[j / numPlanes].dst,
+                                            j % numPlanes);
         }
     }
 
@@ -990,6 +1136,7 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
     const int submit_error =
         d->gpu->api->gpuExecSubmit(ctx, &signaled, errbuf, sizeof(errbuf));
     ctx = nullptr; // consumed either way
+    d->submitted = signaled;
     if (submit_error) {
         return fail("submit failed: "s + errbuf);
     }
@@ -1032,9 +1179,13 @@ static const VSFrame * VS_CC Nnedi3GetFrame(int n, int activationReason,
 
     vsapi->freeFrame(src);
 
-    vsfeel_mark_progressive(dst, d->field > 1, vsapi);
-
-    return dst;
+    for (int i = 0; i < 1 + both; ++i) {
+        vsfeel_mark_progressive(outputs[i].dst, d->field > 1, vsapi);
+    }
+    if (both) {
+        pair_done(d, n ^ 1, outputs[1].dst);
+    }
+    return outputs[0].dst;
 }
 
 // ---------------------------------------------------------------------------
@@ -1047,6 +1198,9 @@ static void VS_CC Nnedi3Free(void * instanceData,
 
     Nnedi3Data * d = static_cast<Nnedi3Data *>(instanceData);
 
+    for (const Nnedi3Pair & p : d->pairs) {
+        vsapi->freeFrame(p.frame);
+    }
     vsapi->freeNode(d->node);
 
     delete d;
@@ -1440,6 +1594,8 @@ static void VS_CC Nnedi3Create(const VSMap * in, VSMap * out,
         if (d->pool == nullptr) {
             return set_error("createGPUExecPool failed: "s + err);
         }
+        d->timeline = d->gpu->api->getGPUTimelineSemaphore(
+            d->gpu->api->gpuExecPoolTimeline(d->pool));
     }
 
     // Every subgroup streams the matrix, so the weights go in pure
