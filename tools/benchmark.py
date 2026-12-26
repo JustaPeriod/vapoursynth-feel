@@ -774,6 +774,8 @@ PLUGINS = {
     "dctf": Plugin("dctf"),
     # Hysteresis' oracle, on the CPU.
     "hysteresis": Plugin("hysteresis"),
+    # Compensate's oracle, on the CPU.
+    "mvu": Plugin("mvu"),
     # Repair's oracle: zsmooth's CPU Repair.
     "zsmooth": Plugin("zsmooth"),
 }
@@ -1332,6 +1334,18 @@ def _deblock_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[
     }
 
 
+def _compensate_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
+    # With the search it needs. Both give a group of three frames for every frame.
+    arg = "blksize=16, overlap=8"
+    return {
+        "vsfeel": f"core.vsfeel.Compensate({clip}, sup := core.vsfeel.Super({clip}, {arg}), "
+        "core.vsfeel.AnalyseMany(sup, radius=1))",
+        "mvu": f"core.std.Interleave([core.mvu.Compensate({clip}, sup := core.mvu.Super({clip}, "
+        f"{arg}), core.mvu.Analyse(sup, delta=-1)), {clip}, core.mvu.Compensate({clip}, sup, "
+        "core.mvu.Analyse(sup, delta=1))])",
+    }
+
+
 def _dctfilter_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
     # deblock_qed's factors. Others take as long.
     return {
@@ -1670,6 +1684,14 @@ FILTERS: dict[str, FilterSpec] = {
         args=[Arg("quant", "deblock_quant", int, 25, "strength (0-60)")],
         build=_deblock_build,
         gpu_plugins=frozenset({"vsfeel", "deblock"}),
+    ),
+    "compensate": FilterSpec(
+        title="Compensate",
+        args=[],
+        build=_compensate_build,
+        input="depth(clip, 16)",
+        synth_format="vs.YUV420P16",
+        gpu_plugins=frozenset({"vsfeel"}),
     ),
     "dctfilter": FilterSpec(
         title="DCTFilter",

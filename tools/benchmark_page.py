@@ -48,9 +48,6 @@ VRAM_ROWS = {
     name: f"core.vsfeel.{name}(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, "
     f"vthresh1=24.0, mclip=mclip)"
     for name in ("EEDI3AA", "EEDI3H")
-} | {
-    "Compensate": "core.vsfeel.Compensate(clip, sup := core.vsfeel.Super(clip, blksize=16, "
-    "overlap=8), core.vsfeel.AnalyseMany(sup, radius=1))"
 }
 # For a script: keep a note of the most VRAM it has used so far.
 VRAM_WATCH = """\
@@ -76,6 +73,7 @@ CLIP_SHA256 = "b402bc5f79c3d09f9b8bd058d27280b0b1eb5527987156e07983739ac7b60ef5"
 FILTERS = {
     "bilateral": "vszip",
     "bm3d": "vszip",
+    "compensate": "mvu",
     "dctfilter": "dctf",
     "deband": "vszip",
     "deblock": "deblock",
@@ -88,15 +86,17 @@ FILTERS = {
     "repair": "zsmooth",
     "wnnm": "nss_vk",
 }
-ON_CPU = ("hysteresis", "zsmooth")
+ON_CPU = ("hysteresis", "mvu", "zsmooth")
 NOT_TAKEN = {  # formats that the reference of a filter doesn't support
     "bm3d": ("u16", "f16"),
+    "compensate": ("f16",),
     "dfttest": ("f16",),
     "hysteresis": ("f16",),
     "wnnm": ("u16", "f16"),
 }
 PACKAGES = {  # else vapoursynth-<name>
     "dctf": "vapoursynth-dctfilter",
+    "mvu": "vapoursynth-mvutensils",
     "nss_vk": "vapoursynth-nssfactory",
     "vs-jetpack": "vsjetpack",
 }
