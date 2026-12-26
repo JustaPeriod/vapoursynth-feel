@@ -86,8 +86,8 @@ the last bits of f32 grain can differ.
 ### AddNoise
 
 `AddNoiseCreate` turns the arguments into Grainer's, with everything off that comes after the
-noise. The kernel is Grainer's too, as a variant with `ADD_NOISE`, so that Grainer's own SPIR-V
-stays the same. It has two rules of its own:
+noise. The kernel is Grainer's too, as a variant with `ADD_NOISE`, so that Grainer's own shaders
+keep the same instructions. It has two rules of its own:
 
 - **Noise is not cut off as on neutral grey.** At 9 to 15 bits it can be larger than half of the
   range, and vs-noise only clamps the sum.

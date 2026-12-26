@@ -35,7 +35,7 @@ core.vsfeel.AddNoise(
     | `1` | Perlin | Soft blobs of one size |
     | `2` | Simplex | Soft blobs of one size, less aligned to rows and columns |
     | `3` | Fractional Brownian motion | Simplex noise of five sizes layered together |
-    | `4` | [Poisson](https://en.wikipedia.org/wiki/Shot_noise) | Like a camera sensor: more noise in bright areas, none in black. A higher `var` gives **less** noise |
+    | `4` | [Poisson](https://en.wikipedia.org/wiki/Shot_noise) | Like a camera sensor: more noise in bright areas, little in dark ones. A higher `var` gives **less** noise |
 
 - ### `hcorr`, `vcorr`
     (floats, defaults: 0.0, 0.0, range: 0..1): Streaks the noise horizontally or vertically (`type=0` only). High values also weaken it, so raise `var` along with them.
