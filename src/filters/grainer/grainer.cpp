@@ -285,6 +285,29 @@ static std::vector<AliasColumn> poisson_columns(double mean) {
     return columns;
 }
 
+// Alias tables of photon counts for AddNoise's poisson, see `poisson` in noise.glsl. In
+// front are the place and the number of columns of each.
+static void add_photon_tables(std::vector<uint32_t> & table, double variance,
+                              int bits) {
+    size_t entry = table.size();
+    table.resize(entry + 2 * 512);
+    for (int i = 0; i < 512; ++i, entry += 2) {
+        const bool upper = i < 256;
+        if (!upper && i % (1 << (16 - bits)) != 0) {
+            continue; // the clip has no such values
+        }
+        const auto columns =
+            poisson_columns(upper ? i * variance : (i - 256) * variance / 256);
+        table[entry] = static_cast<uint32_t>(table.size());
+        table[entry + 1] = static_cast<uint32_t>(columns.size());
+        for (const AliasColumn & column : columns) {
+            table.insert(table.end(),
+                         { column.limit, static_cast<uint32_t>(column.own),
+                           static_cast<uint32_t>(column.other) });
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Frame processing
 // ---------------------------------------------------------------------------
@@ -841,6 +864,7 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
     const int radius = weight == 0.0 || (fixed && !d->scaled) ? 0 : reach;
     d->first_frame = radius == 0 ? reach : 0;
     d->more_frames = 2 * radius;
+    std::array<int32_t, 2> photons_at { -1, -1 };
 
     for (int p = 0; p < fmt.numPlanes; ++p) {
         GrainerPlane & plane = d->planes[p];
@@ -896,7 +920,16 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                              static_cast<float>(edges[at + 1]) };
         }
 
-        if (type == kPoisson) {
+        if (type == kPoisson && add_noise) {
+            // Planes of the same strength share their tables.
+            int32_t & at = photons_at[yuv && p > 0 ? 1 : 0];
+            if (at < 0) {
+                at = place();
+                add_photon_tables(table, plan.variance, spec.bits);
+            }
+            spec.data_at = at;
+            spec.strength = (whole ? unit : 256.0f) / plan.variance;
+        } else if (type == kPoisson) {
             // The grain is what a photon count makes of neutral grey.
             const double photon = 1.0 / plan.variance;
             const float step = unit / plan.variance;
@@ -920,6 +953,8 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                 table.insert(table.end(), { column.limit, value(column.own),
                                             value(column.other) });
             }
+        }
+        if (type == kPoisson) {
             uint64_t key =
                 static_cast<uint64_t>(static_cast<uint32_t>(user_seed)) * 3 +
                 static_cast<uint64_t>(p);
@@ -1315,8 +1350,6 @@ static void VS_CC AddNoiseCreate(const VSMap * in, VSMap * out,
         problem = "\"type\" must be 0, 1, 2, 3, or 4.";
     } else if (opt < 0 || opt > 4) {
         problem = "\"opt\" must be 0, 1, 2, 3, or 4.";
-    } else if (type == kPoisson) {
-        problem = "\"type\" 4 is not supported yet.";
     } else if (type == kPoisson && constant) {
         problem = "\"constant\" does not work with type 4.";
     }

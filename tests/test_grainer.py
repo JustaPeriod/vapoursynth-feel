@@ -314,22 +314,11 @@ def test_rgb():
     assert not np.array_equal(r, g) and not np.array_equal(g, b)
 
 
-@pytest.mark.parametrize("fmt", [vs.GRAY8, vs.GRAY10, vs.GRAY16, vs.GRAYS], ids=lambda f: f.name)
-@pytest.mark.parametrize("strength", [0.3, 1, 4, 30])
-def test_poisson_distribution(fmt, strength):
-    """A count of 128 * strength photons, cut to codes as the reference does."""
-    got = grain("poisson", fmt, range(4), strength).ravel()
-    mean = 128.0 * strength
+def assert_poisson(got, mean, value):
+    """The samples are ``value`` of a photon count with this mean."""
     counts = np.arange(int(mean + 14 * math.sqrt(mean) + 40))
     chance = np.exp(counts * math.log(mean) - mean - [math.lgamma(k + 1) for k in counts])
-    if fmt == vs.GRAYS:
-        values = counts / strength - 128
-    else:
-        bits = core.get_video_format(fmt).bits_per_sample
-        unit = np.float32(2 ** (bits - 8))
-        codes = (counts.astype(np.float32) * (unit / np.float32(strength))).astype(int)
-        values = np.minimum(codes, 2**bits - 1) / unit - 128.0
-    values, which = np.unique(np.round(values, 3), return_inverse=True)
+    values, which = np.unique(np.round(value(counts), 3), return_inverse=True)
     expected = np.bincount(which, chance) * got.size
     seen = np.zeros(len(values))
     found, times = np.unique(np.round(got, 3), return_counts=True)
@@ -338,8 +327,24 @@ def test_poisson_distribution(fmt, strength):
     np.add.at(seen, at, times)
     often = expected > 8
     square = np.sum((seen[often] - expected[often]) ** 2 / expected[often])
-    freedom = np.count_nonzero(often) - 1
+    freedom = max(np.count_nonzero(often) - 1, 1)
     assert abs(square - freedom) < 5 * math.sqrt(2 * freedom)
+
+
+@pytest.mark.parametrize("fmt", [vs.GRAY8, vs.GRAY10, vs.GRAY16, vs.GRAYS], ids=lambda f: f.name)
+@pytest.mark.parametrize("strength", [0.3, 1, 4, 30])
+def test_poisson_distribution(fmt, strength):
+    """A count of 128 * strength photons, cut to codes as the reference does."""
+
+    def value(counts):
+        if fmt == vs.GRAYS:
+            return counts / strength - 128
+        bits = core.get_video_format(fmt).bits_per_sample
+        unit = np.float32(2 ** (bits - 8))
+        codes = (counts.astype(np.float32) * (unit / np.float32(strength))).astype(int)
+        return np.minimum(codes, 2**bits - 1) / unit - 128.0
+
+    assert_poisson(grain("poisson", fmt, range(4), strength).ravel(), 128.0 * strength, value)
 
 
 @pytest.mark.parametrize("fmt", [vs.GRAY8, vs.GRAY16], ids=lambda f: f.name)
@@ -479,8 +484,67 @@ def test_add_noise_ends_where_the_range_does(kind, bits):
         assert_adds(clip, (1,), type=kind, var=var)
 
 
+@pytest.mark.parametrize("bits", [8, 10, 16])
+@pytest.mark.parametrize("var", [0.3, 1, 30, 1000])
+def test_add_noise_poisson(bits, var):
+    """Every sample is the mean of its own photon count, for the reference and the filter."""
+    reference_or_skip("noise", "Add")
+    fmt = core.query_video_format(vs.GRAY, vs.INTEGER, bits)
+    unit = 1 << (bits - 8)
+    peak = (1 << bits) - 1
+    levels = [0, 1, unit - 1, 16 * unit, 77 * unit + unit // 3, 235 * unit, peak]
+    strips = [core.std.BlankClip(None, 320, 200, fmt.id, length=2, color=c) for c in levels]
+    clip = core.std.StackHorizontal(strips)
+
+    def value(counts):
+        worth = np.float32(unit) / np.float32(var)
+        return np.minimum((counts.astype(np.float32) * worth).astype(int), peak)
+
+    for add in (core.vsfeel.AddNoise, core.noise.Add):
+        out = pixels(add(clip, type=4, var=var), 1)[0]
+        for level, strip in zip(levels, np.hsplit(out, len(levels)), strict=True):
+            if level == 0:
+                assert not strip.any()
+            else:
+                assert_poisson(strip.ravel().astype(np.float64), level / unit * var, value)
+
+
+@pytest.mark.parametrize("fmt", [vs.YUV444PH, vs.YUV444PS], ids=lambda f: f.name)
+def test_add_noise_poisson_on_floats(fmt):
+    """vs-noise returns the memory as it was. Here they get what 16-bit clips do, on top of
+    their own value, also outside of the range: as much as black or white."""
+    colors = [[0.2, -0.3, 0.1], [0.8, 0.4, 0.0], [1.5, 0.0, 0.0], [-0.1, 0.0, 0.0]]
+    args = {"type": 4, "var": 20, "uvar": 5, "seed": 3}
+    for color in colors:
+        clip = core.std.BlankClip(None, 320, 200, fmt, length=1, color=color)
+        codes = [255 * color[0], *(255 * c + 128 for c in color[1:])]
+        out = pixels(core.vsfeel.AddNoise(clip, **args), 0)
+        for plane, start, mean, var in zip(out, color, codes, (20, 5, 5), strict=True):
+            noise = 255 * (plane.astype(np.float64) - start)
+            deviation = math.sqrt(min(max(mean, 0), 255) / var)
+            assert abs(noise.mean()) <= 5 * deviation / math.sqrt(noise.size) + 0.07
+            assert abs(noise.std() - deviation) <= 0.02 * deviation + 0.01
+
+
+def test_add_noise_poisson_is_independent():
+    """Between neighbours, frames, planes and seeds, and `every` keeps the pattern."""
+    clip = core.std.BlankClip(None, 512, 256, vs.YUV444P16, length=4, color=[30100, 30100, 30100])
+
+    def noise(n=0, **kwargs):
+        out = core.vsfeel.AddNoise(clip, type=4, var=2, uvar=2, **kwargs)
+        return [p.astype(np.float64) for p in pixels(out, n)]
+
+    y, u, v = noise()
+    others = [u, v, noise(1)[0], noise(seed=0)[0]]
+    for a, b in [(y[:, 1:], y[:, :-1]), (y[1:], y[:-1]), (u, v), *((y, x) for x in others)]:
+        assert abs(np.corrcoef(a.ravel(), b.ravel())[0, 1]) < 5 / math.sqrt(a.size)
+    assert np.array_equal(noise(2, every=2)[0], noise(3, every=2)[0])
+    assert not np.array_equal(noise(1, every=2)[0], noise(2, every=2)[0])
+
+
 def test_add_noise_arguments():
     clip = make_clip("YUV444P16", (333, 251))
+    assert_adds(clip)  # the same defaults
     assert_adds(clip, var=800, uvar=3, hcorr=0.2, vcorr=0.9)
     for kind in (1, 2, 3):
         assert_adds(clip, type=kind, var=9, uvar=9, xsize=3.3, ysize=1.7)
@@ -502,6 +566,7 @@ def test_add_noise_arguments():
         (vs.GRAY16, {"opt": 5}, '"opt" must be 0'),
         (vs.GRAY16, {"hcorr": 1.1}, '"hcorr" must be from 0 to 1'),
         (vs.GRAY16, {"vcorr": -0.1}, '"vcorr" must be from 0 to 1'),
+        (vs.GRAY16, {"type": 4, "constant": 1}, '"constant" does not work'),
         (vs.GRAY16, {"every": 0}, '"every" must be 1'),
         (vs.GRAY16, {"ysize": 0}, '"ysize" must be from'),
         (vs.GRAY16, {"var": 1e5}, '"var" must be up to'),
