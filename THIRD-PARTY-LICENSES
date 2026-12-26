@@ -164,8 +164,8 @@ In: DebandDetailMask, Retinex
 
 vs-noise: https://github.com/wwww-wwww/vs-noise
 Copyright (c) 2002 Tom Barry.  All rights reserved.
-By w. A fork of AddNoise by HolyWu, after AddGrain by Tom Barry, Foxyshadis, Firesledge,
-and LaTo INV.
+By w. A fork of HolyWu's VapourSynth version of AddGrain by Tom Barry, Foxyshadis,
+Firesledge, and LaTo INV.
 In: AddNoise, Grainer
 
 Version 3:
