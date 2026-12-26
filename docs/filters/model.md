@@ -1,6 +1,6 @@
 # Model
 
-Runs the [ArtCNN](https://github.com/Artoriuz/ArtCNN) neural networks by Artoriuz from their ONNX files, with performance ideas from [ArtHIP](https://github.com/TheFeelTrain/ArtHIP).
+Runs the [ArtCNN](https://github.com/Artoriuz/ArtCNN) neural networks by Artoriuz from their ONNX files.
 
 ArtCNN doubles the size of anime, or repairs chroma (color planes) and JPEG damage at the original size. Model works like a [vs-mlrt](https://github.com/AmusementClub/vs-mlrt) plugin, so [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) can use it for its `ArtCNN` scalers without a separate runtime. New ONNX files work right away if they use the same layout.
 
