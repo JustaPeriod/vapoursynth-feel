@@ -326,6 +326,8 @@ def make_vpy(
             f"clip = core.resize.Point(clip, round(clip.width * {scale}), "
             f"round(clip.height * {scale}))\n"
         )
+    if "vsscale." in chain:  # where ArtCNN's files are
+        extra = f"import vsscale\n{extra}"
     # The default path also defines `clip_gpu`: the same frames, already resident
     # on the device. The upload happens while the script is evaluated (before
     # vspipe starts timing), exactly like the CPU preload, so a GPU-capable filter
@@ -780,6 +782,12 @@ PLUGINS = {
     "mvu": Plugin("mvu"),
     # Repair's oracle: zsmooth's CPU Repair.
     "zsmooth": Plugin("zsmooth"),
+    # ArtCNN's oracles, through vs-jetpack: TensorRT with 2 and 4 streams, TensorRT-RTX and
+    # MIGraphX.
+    "trt2": Plugin("trt"),
+    "trt4": Plugin("trt"),
+    "trt_rtx": Plugin("trt_rtx"),
+    "migx": Plugin("migx"),
 }
 
 
@@ -1376,7 +1384,47 @@ def _hysteresis_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> di
     return {name: f"core.{name}.Hysteresis({seeds}, {clip})" for name in ("vsfeel", "hysteresis")}
 
 
+_ARTCNN_LUMA_MODELS = frozenset(
+    {"C4F16", "C4F16_DN", "C4F16_DS", "C4F32", "C4F32_DN", "C4F32_DS", "R8F64", "R16F96"}
+)
+
+
+def _artcnn_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
+    model = ns.artcnn_model
+    if model not in _ARTCNN_LUMA_MODELS:
+        raise SystemExit(
+            f"--artcnn-args: unsupported model {model!r} "
+            f"(luma models only: {', '.join(sorted(_ARTCNN_LUMA_MODELS))})"
+        )
+
+    def call(backend: str, clip: str = clip) -> str:
+        return f"vsscale.ArtCNN.{model}(backend=vsscale.Backend.{backend}).supersample({clip})"
+
+    # They all convert the model to half floats. How many streams of TensorRT are the fastest
+    # depends on the GPU. MIGraphX returns some wrong frames with two streams, so it gets two
+    # filters instead.
+    return {
+        "vsfeel": f"core.vsfeel.Model({clip}, vsscale.get_model_path('ArtCNN', 'ArtCNN_{model}'))",
+        "trt2": call("TRT(num_streams=2)"),
+        "trt4": call("TRT(num_streams=4)"),
+        "trt_rtx": call("TRT_RTX(num_streams=3)"),
+        "migx": f"core.std.Interleave([{call('MIGX()', f'{clip}[i::2]')} for i in range(2)])",
+    }
+
+
 FILTERS: dict[str, FilterSpec] = {
+    "artcnn": FilterSpec(
+        title="ArtCNN",
+        args=[
+            Arg("model", "artcnn_model", str, "R8F64", "ArtCNN network, as vs-jetpack names it"),
+        ],
+        build=_artcnn_build,
+        input="depth(get_y(clip), 16)",
+        synth_format="vs.GRAY16",
+        # The others run on the GPU, too, but take their frames from RAM and return them there.
+        # So does vsfeel here, for a fair comparison. That needs --download as well.
+        gpu_plugins=frozenset(),
+    ),
     "bm3d": FilterSpec(
         title="BM3D",
         args=[
@@ -1769,8 +1817,11 @@ def vspipe_env() -> dict[str, str]:
     queue opted into: without it every GPU filter's download is a graphics-engine
     copy that competes with the kernel (+10-31% with it; `notes/BILATERAL.md`).
     Any other experimental flags the caller set are preserved.
+
+    vs-jetpack keeps the networks that TensorRT and MIGraphX have compiled next to the
+    script, which is in a new folder in every run, or with VSSCALE_GLOBAL in its cache.
     """
-    env = {**os.environ, "MANGOHUD": "0"}
+    env = {"VSSCALE_GLOBAL": "1", **os.environ, "MANGOHUD": "0"}
     flags = [f for f in env.get("RADV_EXPERIMENTAL", "").split(",") if f]
     if "transfer_queue" not in flags:
         flags.append("transfer_queue")
@@ -1808,14 +1859,14 @@ def _available_plugins() -> frozenset[str]:
     global _AVAILABLE_PLUGINS
     if _AVAILABLE_PLUGINS is not None:
         return _AVAILABLE_PLUGINS
-    names = sorted(PLUGINS)
+    names = {key: PLUGINS[key].name for key in sorted(PLUGINS)}
     with tempfile.TemporaryDirectory() as tmp:
         found_path = Path(tmp) / "plugins.txt"
         probe = Path(tmp) / "plugins.py"
         probe.write_text(
             "import vapoursynth as vs\n"
             "core = vs.core\n"
-            f"found = [n for n in {names!r} if hasattr(core, n)]\n"
+            f"found = [key for key, name in {names!r}.items() if hasattr(core, name)]\n"
             f"with open({str(found_path)!r}, 'w') as fh:\n"
             "    fh.write('\\n'.join(found))\n"
             "core.std.BlankClip(format=vs.GRAY8, length=1).set_output()\n"

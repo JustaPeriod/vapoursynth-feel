@@ -20,16 +20,18 @@ denoised = nl_means(
 )
 ```
 
-`DFTTest`, `bilateral`, and `gauss_blur` take `backend=vsfeel.Backend` too:
+`DFTTest`, `bilateral`, `gauss_blur`, and `ArtCNN` (see [Model](../filters/model.md)) take `backend=vsfeel.Backend` too:
 
 ```python
 import vsfeel
 from vsdenoise import DFTTest
 from vsrgtools import bilateral, gauss_blur
+from vsscale import ArtCNN
 
 denoised = DFTTest(clip, backend=vsfeel.Backend).denoise(8, tr=1)
 blurred = bilateral(clip, sigmaS=3.0, sigmaR=0.02, backend=vsfeel.Backend)
 blurred = gauss_blur(clip, 1.5, backend=vsfeel.Backend)
+doubled = ArtCNN(backend=vsfeel.Backend).supersample(clip)
 ```
 
 Use `vsfeel.Backend` as a context manager to run the `bilateral` and `gauss_blur` calls inside other vs-jetpack functions on the GPU:

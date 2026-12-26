@@ -67,11 +67,19 @@ CELL = r"(?<=\| )`(.+?)`(?= \|)"  # of a table, with numbers
 DOCS_URL = "https://docs.thefeeltra.in/"
 CLIP_URL = "https://thefeeltra.in/clip.mkv"
 CLIP_SHA256 = "b402bc5f79c3d09f9b8bd058d27280b0b1eb5527987156e07983739ac7b60ef5"
+# The ONNX models, for vsfeel and the references.
+ARTCNN = "v1.6.2"
+ARTCNN_SHA256 = {
+    "C4F16": "7a6436299b8c757dbb7084ac39a25c310db1941133e73d1ee3e74c8b3bddc1ca",
+    "C4F32": "b1a1130469a0538d4484fc3d6ca39854ef3906a3a01df8799997b6ed0408f6ea",
+    "R8F64": "e446f67ce1c36e281d4fccf3082956656d605c101450406fbec0ad372f44722c",
+}
 
 # The filters and what they are compared with: the fastest plugin that does the same work, on
 # the GPU where there is one.
 FILTERS = {
     "addnoise": "noise",
+    "artcnn": "trt4",  # or another of ARTCNN_REFERENCES
     "bilateral": "vszip",
     "bm3d": "vszip",
     "compensate": "mvu",
@@ -87,20 +95,32 @@ FILTERS = {
     "repair": "zsmooth",
     "wnnm": "nss_vk",
 }
+# Filters that take more than one row of the Filters table: (row title, args string).
+VARIANTS: dict[str, tuple[tuple[str, str], ...]] = {
+    "artcnn": tuple((f"ArtCNN, {m}", f"model={m}") for m in ("C4F16", "C4F32", "R8F64")),
+}
+# Every row takes the one that is the fastest on that GPU, of those that are installed.
+ARTCNN_REFERENCES = ("trt2", "trt4", "trt_rtx", "migx")
 ON_CPU = ("hysteresis", "mvu", "noise", "zsmooth")
-NOT_TAKEN = {  # formats that the reference of a filter doesn't support
+NOT_TAKEN = {  # formats that the reference of a filter, or this reference, doesn't support
     "addnoise": ("f16",),
+    "artcnn": ("u16",),
     "bm3d": ("u16", "f16"),
     "compensate": ("f16",),
     "dfttest": ("f16",),
     "hysteresis": ("f16",),
+    "migx": ("u16", "f16"),
     "wnnm": ("u16", "f16"),
 }
 PACKAGES = {  # else vapoursynth-<name>
     "dctf": "vapoursynth-dctfilter",
+    "migx": "vapoursynth-mlrt-migx",
     "mvu": "vapoursynth-mvutensils",
     "noise": "vsnoise",
     "nss_vk": "vapoursynth-nssfactory",
+    "trt2": "tensorrt-cu13-libs",
+    "trt4": "tensorrt-cu13-libs",
+    "trt_rtx": "tensorrt-rtx-cu13-libs",
     "vs-jetpack": "vsjetpack",
 }
 ARGS = {"bilateral": "fast=1"}  # the counterpart of vszip's, see _bilateral_build
@@ -131,10 +151,45 @@ def installed(kind: str) -> str:
     return subprocess.check_output([sys.executable, "-c", probe], text=True).strip()
 
 
+def _filter_rows() -> list[tuple[str, str, str, str | None]]:
+    """Every row of the Filters table as ``(row title, filter key, reference, args)``."""
+    rows = []
+    for fname, reference in FILTERS.items():
+        if fname in VARIANTS:
+            rows.extend((title, fname, reference, args) for title, args in VARIANTS[fname])
+        else:
+            rows.append((B.FILTERS[fname].title, fname, reference, ARGS.get(fname)))
+    return rows
+
+
 def versions() -> dict[str, str]:
     """The references with their installed versions."""
-    names = {*FILTERS.values(), "vs-jetpack"}
+    missing = {*ARTCNN_REFERENCES} - B._available_plugins()
+    names = {*FILTERS.values(), *ARTCNN_REFERENCES, "vs-jetpack"} - missing
     return {x: f"{x} {metadata.version(PACKAGES.get(x, f'vapoursynth-{x}'))}" for x in names}
+
+
+def fetch_artcnn(wanted: list[str]) -> None:
+    """Let vs-jetpack download ArtCNN's models if a row needs them and it hasn't got them yet."""
+    if wanted and not {row for row, _ in VARIANTS["artcnn"]} & {*wanted}:
+        return
+    from vsscale.mlrt.settings import get_onnx_folder
+
+    folder = get_onnx_folder(global_=True) / "artcnn"
+
+    def ready() -> bool:
+        used = max(folder.glob("*"), default=folder)  # vs-jetpack takes the newest release
+        files = {used / f"ArtCNN_{model}.onnx": sha for model, sha in ARTCNN_SHA256.items()}
+        return all(
+            x.exists() and hashlib.sha256(x.read_bytes()).hexdigest() == sha
+            for x, sha in files.items()
+        )
+
+    if not ready():
+        download = ["onnx", "download", f"ArtCNN=={ARTCNN}", "--global", "-y"]
+        subprocess.run([sys.executable, "-m", "vsscale.mlrt", *download], check=True)
+    if not ready():
+        sys.exit(f"{folder} is incomplete or has another release than ArtCNN {ARTCNN}")
 
 
 def measure(name: str, wanted: list[str]) -> None:
@@ -159,6 +214,9 @@ def measure(name: str, wanted: list[str]) -> None:
     schedule = B._make_schedule(ns)
     used = versions()
     failed = []
+    fastest: dict[str, str] = {}  # of ARTCNN_REFERENCES, by row
+    if kind == "gpu":
+        fetch_artcnn(wanted)
 
     def add(
         row: str,
@@ -168,7 +226,8 @@ def measure(name: str, wanted: list[str]) -> None:
         on_cpu: bool,
         run: Callable[[list[str]], dict],
     ) -> None:
-        arms = ["vsfeel"] * (kind == "gpu") + [reference] * (on_cpu == (kind == "cpu"))
+        compare = reference in used and on_cpu == (kind == "cpu")
+        arms = ["vsfeel"] * (kind == "gpu") + [reference] * compare
         if not arms or wanted and row not in wanted:
             return
         got = run(arms)
@@ -182,22 +241,32 @@ def measure(name: str, wanted: list[str]) -> None:
             if entry.get("reference", used[reference]) != used[reference]:
                 entry.clear()  # the other formats were measured with another version
             entry["reference"] = used[reference]
+        elif "reference" in entry:
+            entry.clear()  # maybe it's another one this time
         entry[fmt] = fps
         text = json.dumps(data, indent=1)
         text = re.sub(r"\[\s+([^]]*?)\s+\]", lambda m: f"[{' '.join(m[1].split())}]", text)
         path.write_text(text + "\n")
 
     for ns.format in B.FORMAT_TYPES:
-        for fname, reference in FILTERS.items():
+        for row, fname, reference, args in _filter_rows():
             ns.requests = REQUESTS.get(fname, 16)
-            setattr(ns, f"{fname}_args", ARGS.get(fname))
+            setattr(ns, f"{fname}_args", args)
 
             def run(arms: list[str], fname: str = fname) -> dict[str, float]:
                 ns.plugins = arms
+                ns.no_download = fname != "artcnn"  # see its gpu_plugins
                 return B.bench_filter(fname, ns, schedule)
 
             taken = ns.format not in NOT_TAKEN.get(fname, ())
-            add(B.FILTERS[fname].title, ns.format, reference, taken, reference in ON_CPU, run)
+            if fname == "artcnn":
+                arms = [x for x in ARTCNN_REFERENCES if x in used]
+                arms = [x for x in arms if taken and ns.format not in NOT_TAKEN.get(x, ())]
+                if kind == "gpu" and row in (wanted or [row]) and row not in fastest and arms:
+                    got = run(arms)
+                    fastest[row] = max(arms, key=lambda x: got.get(x, 0.0))
+                reference = fastest.get(row, "") if taken else ""
+            add(row, ns.format, reference, taken, reference in ON_CPU, run)
         for row in (row for table in C.TABLES.values() for row in table if ns.format in C.FORMATS):
             add(
                 C._name(row.vsfeel),
@@ -228,13 +297,19 @@ def measure_vram(wanted: list[str]) -> None:
     """The most VRAM in GB that a script with only this call used in three runs, 1080p and 2160p."""
     path = DOCS / "benchmarks" / "vram.json"
     data = json.loads(path.read_text()) if path.exists() else {}
-    calls = {B.FILTERS[x].title: calls["vsfeel"] for x, calls in filter_calls().items()}
+    fetch_artcnn(wanted)
+    calls = {row: calls["vsfeel"] for row, calls in filter_calls().items()}
+    for row, call in calls.items():
+        if call.startswith("core.vsfeel.Model("):
+            calls[row] = B._input_on(call, "get_y(clip)")
     for row in (row for table in C.TABLES.values() for row in table):
         calls.setdefault(C._name(row.vsfeel).partition(",")[0], row.vsfeel)  # one Grainer
     calls |= VRAM_ROWS
     ns = B.parse_args(["--threads", "16"])
+    wanted_set = set(wanted)
+    wanted_base = {x.partition(",")[0] for x in wanted}
     for row, call in calls.items():
-        if wanted and row not in {x.partition(",")[0] for x in wanted}:
+        if wanted and row not in wanted_set and row not in wanted_base:
             continue
         data[row] = []
         for scale in (1, 2):
@@ -254,23 +329,27 @@ def filter_calls() -> dict[str, dict[str, str]]:
     """The calls of every row in FILTERS, by plugin."""
     ns = B.parse_args([])
     calls = {}
-    for fname, reference in FILTERS.items():
+    for row, fname, reference, args in _filter_rows():
         spec = B.FILTERS[fname]
         ns.plugins = ["vsfeel", reference]
-        setattr(ns, f"{fname}_args", ARGS.get(fname))
+        setattr(ns, f"{fname}_args", args)
         B._apply_filter_args(ns, fname, spec)
-        calls[fname] = spec.build(ns, "clip", spec)
+        calls[row] = spec.build(ns, "clip", spec)
     return calls
 
 
-def names() -> dict[str, dict[str, str]]:
-    """The first two cells of every row, by table."""
+def names(gpu: dict[str, Any] | None = None) -> dict[str, dict[str, str]]:
+    """The first two cells of every row, by table, with the references that a GPU's file has."""
     filters = {}
-    for fname, calls in filter_calls().items():
-        title, reference = B.FILTERS[fname].title, FILTERS[fname]
-        shown = {title: "vsfeel", f"{reference}{'*' * (reference in ON_CPU)}": reference}
-        filters[title] = " | ".join(
-            link(name, calls[plugin], DEFAULTS.get(fname, "")) for name, plugin in shown.items()
+    all_calls = filter_calls()
+    for row, fname, reference, _ in _filter_rows():
+        calls = all_calls[row]
+        if fname == "artcnn" and gpu and row in gpu["fps"]:
+            reference = gpu["fps"][row].get("reference", "").split(" ")[0]
+        shown = {row: "vsfeel", f"{reference}{'*' * (reference in ON_CPU)}": reference}
+        filters[row] = " | ".join(
+            link(name, calls[plugin], DEFAULTS.get(fname, "")) if plugin else "---"
+            for name, plugin in shown.items()
         )
     return {"Filters": filters} | {
         title: {
@@ -358,8 +437,12 @@ def pages() -> dict[Path, str]:
         both = " and ".join(f"{'an' if re.match('[AEIO]|R[TX]', x) else 'a'} {x}" for x in machine)
         return f"FPS measured at 1080p on {both} (vsfeel / reference).\n"
 
-    rows = names()
     hover = "Hover over a name for its settings."
+    in_ram = (
+        "ArtCNN's references take their frames from RAM and return them there, so vsfeel does the "
+        "same in these rows. TensorRT computes in half floats and is fastest with f16 clips, "
+        "so its setting was chosen with them. MIGraphX takes f32 clips only."
+    )
     on_cpu = "vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3"
     page = ["---\nhide:\n  - toc\n---\n\n# Performance\n"]  # the tables need the width
     speed = {
@@ -367,13 +450,13 @@ def pages() -> dict[Path, str]:
     }
     for gpu in sorted(gpus.values(), key=lambda gpu: -speed[gpu["gpu"]]):
         page += [f'=== "{short(gpu["gpu"])}"\n', textwrap.indent(intro(gpu), "    ")]
-        for title in rows:
-            if not gpu["fps"].keys() & rows[title].keys():  # nothing measured
+        for title, cells in names(gpu).items():
+            if not gpu["fps"].keys() & cells.keys():  # nothing measured
                 continue
             formats = B.FORMAT_TYPES if title == "Filters" else C.FORMATS
-            text = f"**{title}**\n\n{table(title, rows[title], gpu, cpu_for(gpu), formats)}\n"
+            text = f"**{title}**\n\n{table(title, cells, gpu, cpu_for(gpu), formats)}\n"
             page.append(textwrap.indent(text, "    "))
-    page.append(f"{hover} {on_cpu} and `Grainer.PLACEBO`. {RADEON}\n")
+    page.append(f"{hover} {on_cpu} and `Grainer.PLACEBO`. {in_ram} {RADEON}\n")
 
     gpu = gpus[README_GPU]
     own = [
@@ -383,13 +466,13 @@ def pages() -> dict[Path, str]:
     for row in NOT_IN_README:
         gpu["fps"].pop(row, None)
     # GitHub's page is narrower: without f16, and a cell never wraps.
-    for title in rows:
-        text = table(title, rows[title], gpu, cpu_for(gpu), C.FORMATS)
+    for title, cells in names(gpu).items():
+        text = table(title, cells, gpu, cpu_for(gpu), C.FORMATS)
         text = re.sub(CELL, lambda m: m[0].replace(" ", "\N{NO-BREAK SPACE}"), text)
         own.append(f"#### {title}\n\n{text}\n")
-    own.append(f"{on_cpu}.\n")
+    own.append(f"{on_cpu}. {in_ram}\n")
     text = re.sub(r"\]\(([\w/]+)\.md", rf"]({DOCS_URL}\1/", "\n".join(own))
-    cells = {row: x.split(" | ")[0] for table in rows.values() for row, x in table.items()}
+    cells = {row: x.split(" | ")[0] for table in names().values() for row, x in table.items()}
     cells["Grainer"] = cells["Grainer, gauss"].replace(", gauss", "", 1)
     for row, call in VRAM_ROWS.items():
         cells[row] = link(row, call).replace("/eedi3h.md", "/eedi3.md")
