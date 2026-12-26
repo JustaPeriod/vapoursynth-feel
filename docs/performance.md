@@ -57,6 +57,58 @@ hide:
     | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>861 / 38 (22.73x)</code> | <code>628 / 28 (22.67x)</code> |
     | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>556 / 70  (7.89x)</code> | <code>512 / 34 (15.23x)</code> |
 
+=== "RTX 4090"
+
+    FPS measured at 1080p on an RTX 4090 and an Intel Core Ultra 9 285K (vsfeel / reference).
+
+    **Filters**
+
+    | Filter | Reference | u16 | f16 | f32 |
+    |---|---|---:|---:|---:|
+    | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code>11877 / 7004   (1.70x)</code> | <code>11953 / 6954    (1.72x)</code> | <code>11638 / 6810   (1.71x)</code> |
+    | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code> 2757 / ---    (0.00x)</code> | <code> 2770 / ---     (0.00x)</code> | <code> 2706 / 2499   (1.08x)</code> |
+    | [Compensate](filters/compensate.md "core.vsfeel.Compensate(clip, sup := core.vsfeel.Super(clip, blksize=16, overlap=8), core.vsfeel.AnalyseMany(sup, radius=1))") | <span title="core.std.Interleave([core.mvu.Compensate(clip, sup := core.mvu.Super(clip, blksize=16, overlap=8), core.mvu.Analyse(sup, delta=-1)), clip, core.mvu.Compensate(clip, sup, core.mvu.Analyse(sup, delta=1))])">mvu 11*</span> | <code> 2559 / 928    (2.76x)</code> | <code> 2132 / ---     (0.00x)</code> | <code> 1902 / 495    (3.84x)</code> |
+    | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>41254 / 41253  (1.00x)</code> | <code>41474 / 40259   (1.03x)</code> | <code>39760 / 39828  (1.00x)</code> |
+    | [Deband](filters/deband.md "core.vsfeel.Deband(clip, iterations=4, grain=0.0)") | <span title="core.vszip.DebandPlacebo(clip, iterations=4, grain=0.0)">vszip 25.0</span> | <code>22484 / 13192  (1.70x)</code> | <code>22514 / 13383   (1.68x)</code> | <code>17440 / 7250   (2.41x)</code> |
+    | [Deblock](filters/deblock.md "core.vsfeel.Deblock(clip)") | <span title="core.deblock.Deblock(clip)">deblock 10.0</span> | <code>40294 / 39855  (1.01x)</code> | <code>40399 / 38334   (1.05x)</code> | <code>35334 / 36321  (0.97x)</code> |
+    | [DFTTest](filters/dfttest.md "core.vsfeel.DFTTest(clip)") | <span title="core.vszip.DFTTest(clip)">vszip 25.0</span> | <code>10577 / 5163   (2.05x)</code> | <code>10728 / ---     (0.00x)</code> | <code> 9126 / 4915   (1.86x)</code> |
+    | [EEDI3](filters/eedi3.md "core.vsfeel.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)") | <span title="core.vszip.EEDI3(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, vthresh1=24.0, mclip=mclip)">vszip 25.0</span> | <code>16062 / 3144   (5.11x)</code> | <code>11200 / 3050    (3.67x)</code> | <code>10758 / 2892   (3.72x)</code> |
+    | [GaussBlur](filters/gaussblur.md "core.vsfeel.GaussBlur(clip, sigma=3.0)") | <span title="core.vszip.GaussBlur(clip, sigma=3.0)">vszip 25.0</span> | <code>40402 / 40413  (1.00x)</code> | <code>40463 / 40230   (1.01x)</code> | <code>37604 / 39395  (0.95x)</code> |
+    | [Hysteresis](filters/hysteresis.md "core.vsfeel.Hysteresis(ref, clip)") | <span title="core.hysteresis.Hysteresis(ref, clip)">hysteresis 1.3*</span> | <code>28829 / 2136  (13.50x)</code> | <code>28751 / ---     (0.00x)</code> | <code>28333 / 1518  (18.66x)</code> |
+    | [NLMeans](filters/nlmeans.md "core.vsfeel.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)") | <span title="core.vszip.NLMeans(clip, d=2, h=0.2, channels=&#x27;UV&#x27;)">vszip 25.0</span> | <code> 4760 / 1890   (2.52x)</code> | <code> 5102 / 1909    (2.67x)</code> | <code> 4231 / 1539   (2.75x)</code> |
+    | [NNEDI3](filters/nnedi3.md "core.vsfeel.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)") | <span title="core.vszip.NNEDI3(clip, field=3, nsize=0, nns=4, qual=2, pscrn=4)">vszip 25.0</span> | <code>12602 / 9728   (1.30x)</code> | <code>10504 / 7939    (1.32x)</code> | <code>10004 / 7742   (1.29x)</code> |
+    | [Repair](filters/repair.md "core.vsfeel.Repair(clip, ref, mode=3)") | <span title="core.zsmooth.Repair(clip, ref, mode=3)">zsmooth 0.20*</span> | <code>26965 / 4361   (6.18x)</code> | <code>26922 / 93    (289.18x)</code> | <code>26548 / 1311  (20.24x)</code> |
+    | [WNNM](filters/wnnm.md "core.vsfeel.WNNM(clip, sigma=[0, 3, 3], radius=1)") | <span title="core.nss_vk.WNNM(clip, sigma=[0, 3, 3], radius=1)">nss_vk r4</span> | <code> 5682 / ---    (0.00x)</code> | <code> 5696 / ---     (0.00x)</code> | <code> 6014 / 2289   (2.63x)</code> |
+
+    **Equivalents to vs-jetpack**
+
+    | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
+    |---|---|---:|---:|
+    | [AWarpSharp](filters/awarpsharp.md "core.vsfeel.AWarpSharp(clip)") | <span title="vsrgtools.awarpsharp(clip)">awarpsharp</span> | <code>24339 / 728    (33.41x)</code> | <code>22378 / 410  (54.57x)</code> |
+    | [BasedAA](filters/basedaa.md "core.vsfeel.BasedAA(clip)") | <span title="vsaa.based_aa(clip, supersampler=NNEDI3(gpu=True))">based_aa</span> | <code>  810 / 36     (22.55x)</code> | <code>  678 / 24   (27.89x)</code> |
+    | [ContraSharp](filters/contrasharp.md "core.vsfeel.ContraSharp(denoised, clip, fine=True)") | <span title="vsrgtools.contrasharpening(denoised, clip, sharp=fine_sharp)">contrasharpening</span> | <code>28356 / 249   (113.97x)</code> | <code>27244 / 123 (222.22x)</code> |
+    | [DebandDetailMask](filters/debanddetailmask.md "core.vsfeel.DebandDetailMask(clip)") | <span title="vsdeband.deband_detail_mask(clip)">deband_detail_mask</span> | <code>11456 / 178    (64.29x)</code> | <code>10791 / 86  (125.33x)</code> |
+    | [DeblockQED](filters/deblockqed.md "core.vsfeel.DeblockQED(clip)") | <span title="vsdenoise.deblock_qed(clip)">deblock_qed</span> | <code>30294 / 444    (68.29x)</code> | <code>25267 / 213 (118.85x)</code> |
+    | [DehaloAlpha](filters/dehaloalpha.md "core.vsfeel.DehaloAlpha(clip)") | <span title="vsdehalo.dehalo_alpha(clip)">dehalo_alpha</span> | <code>16501 / 252    (65.38x)</code> | <code>16554 / 138 (120.22x)</code> |
+    | [EdgeCleaner](filters/edgecleaner.md "core.vsfeel.EdgeCleaner(clip)") | <span title="vsdehalo.edge_cleaner(clip)">edge_cleaner</span> | <code>35960 / 546    (65.81x)</code> | <code>33076 / 245 (134.78x)</code> |
+    | [FineDehalo](filters/finedehalo.md "core.vsfeel.FineDehalo(clip)") | <span title="vsdehalo.fine_dehalo(clip)">fine_dehalo</span> | <code>15348 / 170    (90.50x)</code> | <code>15318 / 76  (200.76x)</code> |
+    | [FineSharp](filters/finesharp.md "core.vsfeel.FineSharp(clip)") | <span title="vsrgtools.fine_sharp(clip)">fine_sharp</span> | <code>28132 / 328    (85.74x)</code> | <code>27619 / 162 (170.70x)</code> |
+    | [Grainer, gauss](filters/grainer.md "core.vsfeel.Grainer(clip, 2, type=&quot;gauss&quot;)") | <span title="vsdeband.Grainer.GAUSS(clip, 2)">Grainer.GAUSS</span> | <code>39322 / 1030   (38.16x)</code> | <code>30434 / 489  (62.29x)</code> |
+    | [Grainer, perlin](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;perlin&quot;)") | <span title="vsdeband.Grainer.PERLIN(clip, 5)">Grainer.PERLIN</span> | <code>35118 / 278   (126.23x)</code> | <code>26956 / 266 (101.49x)</code> |
+    | [Grainer, simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 5, type=&quot;simplex&quot;)") | <span title="vsdeband.Grainer.SIMPLEX(clip, 5)">Grainer.SIMPLEX</span> | <code>34996 / 204   (171.30x)</code> | <code>26939 / 203 (132.96x)</code> |
+    | [Grainer, fbm_simplex](filters/grainer.md "core.vsfeel.Grainer(clip, 8, type=&quot;fbm_simplex&quot;)") | <span title="vsdeband.Grainer.FBM_SIMPLEX(clip, 8)">Grainer.FBM_SIMPLEX</span> | <code>12946 / 42    (311.94x)</code> | <code>13227 / 42  (312.70x)</code> |
+    | [Grainer, poisson](filters/grainer.md "core.vsfeel.Grainer(clip, 60, type=&quot;poisson&quot;)") | <span title="vsdeband.Grainer.POISSON(clip, 60)">Grainer.POISSON</span> | <code>36188 / 9    (4112.32x)</code> | <code>29243 / ---   (0.00x)</code> |
+    | [Grainer, placebo](filters/grainer.md "core.vsfeel.Grainer(clip, 20, type=&quot;placebo&quot;)") | <span title="vsdeband.Grainer.PLACEBO(clip, 20)">Grainer.PLACEBO</span> | <code>39467 / 538    (73.32x)</code> | <code>31653 / ---   (0.00x)</code> |
+    | [HQDering](filters/hqdering.md "core.vsfeel.HQDering(clip)") | <span title="vsdehalo.hq_dering(clip)">hq_dering</span> | <code>14391 / 260    (55.46x)</code> | <code>13704 / 118 (116.13x)</code> |
+    | [Unsharpen](filters/unsharpen.md "core.vsfeel.Unsharpen(clip)") | <span title="vsrgtools.unsharpen(clip)">unsharpen</span> | <code>39251 / 1663   (23.60x)</code> | <code>28342 / 817  (34.69x)</code> |
+
+    **Functions**
+
+    | vsfeel | vs-jetpack 3.0.0 | u16 | f32 |
+    |---|---|---:|---:|
+    | [feel_aa](functions/feel_aa.md "vsfeel.feel_aa(clip, supersampler=Point)") | <span title="vsaa.based_aa(clip, supersampler=Point)">based_aa</span> | <code>640 / 38 (16.88x)</code> | <code>409 / 28 (14.76x)</code> |
+    | [feel_degrain](functions/feel_degrain.md "vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)") | <span title="vsdenoise.mc_degrain(clip, tr=2, blksize=64, refine=3)">mc_degrain</span> | <code>508 / 70  (7.21x)</code> | <code>413 / 34 (12.30x)</code> |
+
 === "Radeon RX 7900 XTX"
 
     FPS measured at 1080p on a Radeon RX 7900 XTX and an AMD Ryzen 9 7950X (vsfeel / reference).
