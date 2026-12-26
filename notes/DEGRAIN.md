@@ -63,8 +63,10 @@ of the super and vector frames, which the search shares.
   order with `precise` and without `fma`, which RADV would split anyway.
 - **f16 is stored through `float16_t`**: `packHalf2x16` truncates on RADV and moved 47% of
   the samples by one step.
-- **`feel_degrain`** makes the default prefilter with a table (`std.Lut`) built from the
-  reference's own output on a ramp, which is exact for integers and stays on the GPU.
+- **`prefilter_to_full_range`, `feel_degrain`'s default prefilter,** is a table (`std.Lut`) built
+  from the reference's own output on a ramp, which is exact for integers and stays on the GPU.
+  Floats take the curve's formula, and a call of the reference on a small clip for its checks.
+  Clips whose size changes and 32-bit integers go through the reference itself.
 
 ### Float reference
 

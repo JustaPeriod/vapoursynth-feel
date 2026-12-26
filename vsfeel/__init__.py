@@ -34,6 +34,8 @@ is the same idea for the supersampler, running ``core.vsfeel.NNEDI3``.
 ``vsdenoise.mc_degrain`` gets the same treatment, with the same output:
 
     denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
+
+So does the prefilter it searches in, ``vsdenoise.prefilter_to_full_range``.
 """
 
 from .backend import Backend, FeelBackend
@@ -45,6 +47,7 @@ __all__ = [
     "NNEDI3",
     "feel_aa",
     "feel_degrain",
+    "prefilter_to_full_range",
 ]
 
 
@@ -53,8 +56,8 @@ def __getattr__(name: str):  # pragma: no cover - thin lazy re-export
         from . import vsaa
 
         return getattr(vsaa, name)
-    if name == "feel_degrain":
-        from .degrain import feel_degrain
+    if name in ("feel_degrain", "prefilter_to_full_range"):
+        from . import degrain
 
-        return feel_degrain
+        return getattr(degrain, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -24,6 +24,7 @@ nav = [
         { "Recalculate" = "filters/recalculate.md" },
         { "Degrain" = "filters/degrain.md" },
         { "Compensate" = "filters/compensate.md" },
+        { "prefilter_to_full_range" = "functions/prefilter_to_full_range.md" },
     ] },
     { "Interpolation" = [
         { "EEDI3" = "filters/eedi3.md" },
