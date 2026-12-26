@@ -558,7 +558,9 @@ def test_eedi3aa_no_arg_defaults_match_based_aa(clip_grays, monkeypatch):
             super().__init__(**kwargs)
 
     monkeypatch.setattr(_funcs, "EEDI3", _Spy)
-    based_aa(clip_grays, supersampler=False, backend=_backend())
+    # Without the steps after EEDI3: vszip 25 has no Bilateral for the postfilter, and the
+    # mask is on the CPU, unlike what comes from this backend.
+    based_aa(clip_grays, supersampler=False, mask=False, postfilter=False, backend=_backend())
     assert captured, "based_aa did not build its default EEDI3"
 
     wrapper = vsfeel.EEDI3()
