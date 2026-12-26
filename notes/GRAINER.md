@@ -83,11 +83,12 @@ What differs on purpose:
 - placebo rounds 8-bit samples, vs-placebo dithers the first plane: a quarter of its samples are a
   code off. It also numbers its grain by the order in which frames are asked for, this filter
   by the frame.
-- 0 and 1 in a pair of `protect_edges` are always flags, as arguments don't tell a bool from a
-  number. As the low limit of whole samples or float luma, 0 is the same either way, and so is 1 as
-  the high one of float luma. A low 1 or a high 0 would leave no grain there. What is lost are
-  limits of exactly 0 and 1 for float chroma, where the flags mean -0.5 and 0.5, and a low one of
-  code 1. A number close by, such as 0.0001, does the same.
+- `protect_edges` gets vs-jetpack's flags as the numbers 0 and 1, as arguments don't tell a bool from
+  a number. `limit_kinds` takes them as flags in a pair of two. A high one next to another low limit
+  is a flag as well, unless it is 0 for float chroma and the low one is negative: there grey is a
+  limit. A low 0 or 1 next to another high limit stays a limit, as `[1, 254]` is a natural way to
+  spare black and white. So `(True, 254)` can't be given, nor `(False, 0.4)` for float chroma, which
+  need the limit as a number.
 - `_Range` counts for each frame. vs-jetpack looks at the first one.
 - `scale` refuses interlaced frames, as resize would scale their fields one by one. The mask of
   `luma_scaling` does follow the fields.

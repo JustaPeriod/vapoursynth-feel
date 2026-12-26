@@ -201,6 +201,26 @@ for more in ({}, {"norm_brightness": 1}):
     )
 
 
+def test_scale_down_measures_the_noise_it_stores():
+    """On a device with small buffers. The whole noise is larger, and luma without grain has
+    none."""
+    code = """
+import pytest, vapoursynth as vs
+from test_grainer import assert_matches, core, grey, make_clip
+assert_matches(make_clip("GRAYS"), "gauss", (0,), scale=[0.3, 0.3])
+assert_matches(grey(vs.YUV420PS, 1280, 720, 1), "gauss", (0,), strength=[0, 3], scale=[0.3, 0.3])
+with pytest.raises(vs.Error, match="too small for a clip of this size"):
+    core.vsfeel.Grainer(make_clip("GRAYS"), 3, scale=0.25)
+"""
+    subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).parent,
+        env={**os.environ, "VSFEEL_LIMIT_STORAGE_RANGE": str(14 << 20)},
+        check=True,
+        timeout=300,
+    )
+
+
 @pytest.mark.parametrize("field", [None, 0, 1])
 @pytest.mark.parametrize("site", range(6))
 def test_scale_follows_field_and_chroma_location(field, site):
@@ -271,8 +291,9 @@ def test_own_limits():
 
 @pytest.mark.parametrize("full", [0, 1], ids=["limited", "full"])
 @pytest.mark.parametrize("fmt", [vs.YUV420P8, vs.YUV420P10, vs.YUV420P16, vs.YUV420PS])
-def test_limits_as_flags(fmt, full):
-    """One for each side, on luma and chroma close to the ends of both ranges."""
+def test_flags_and_limits(fmt, full):
+    """0 and 1 in a pair are vs-jetpack's flags or limits, which it tells apart by their type.
+    On luma and chroma close to the ends of both ranges."""
     info = core.get_video_format(fmt)
     whole = info.sample_type == vs.INTEGER
     unit = 1 << (info.bits_per_sample - 8) if whole else 1 / 255
@@ -283,18 +304,28 @@ def test_limits_as_flags(fmt, full):
 
     clip = core.std.StackHorizontal([strip(code) for code in (3, 19, 90, 232, 237, 252)])
     clip = core.std.SetFrameProps(clip, _Range=full)
-    own = 12 * unit
-    for edges in ([True, True], [True, False], [False, True], [own, False], [False, False]):
+    low, high = 12.0 * unit, 254.0 * unit
+    cases = [
+        ([1, 1], (True, True)),
+        ([1, 0], (True, False)),
+        ([0, 1], (False, True)),
+        ([0, 0], (False, False)),
+        ([low, 1], (low, True)),
+        ([low, 0], (low, False)),
+        ([0, high], (0.0, high)),
+        ([1, high], (1.0, high)),
+        ([1, 0, low, 0], ([16.0 * unit, low, low], False)) if whole and not full else None,
+        ([-0.3, 1, -0.3, 0], (-0.3, [1.0, 0.0, 0.0])) if not whole else None,
+    ]
+    limit = 0 if whole else 1.5e-6
+    for edges, theirs in filter(None, cases):
         for blend in (0.0, 4.0 * unit):
-            assert_matches(
-                clip,
-                "gauss",
-                (0,),
-                strength=[30, 30],
-                protect_neutral_chroma=0,
-                protect_edges=edges,
-                protect_edges_blend=blend,
-            )
+            kwargs = {"strength": [30, 30], "protect_neutral_chroma": 0}
+            kwargs["protect_edges_blend"] = blend
+            got = core.vsfeel.Grainer(clip, protect_edges=edges, **kwargs)
+            want = original(clip, "gauss", protect_edges=theirs, **kwargs)
+            for a, b in zip(pixels(got, 0), pixels(want, 0), strict=True):
+                assert np.abs(a.astype(np.float64) - b).max() <= limit, (edges, blend)
 
 
 @pytest.mark.parametrize("blend", [0.05, 0.6])

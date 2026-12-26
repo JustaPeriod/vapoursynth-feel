@@ -69,6 +69,21 @@ constexpr std::array<const char *, kTypes> kTypeNames {
 // one, or at a value of the user's.
 enum GrainLimit { kLimitRange, kLimitFull, kLimitOwn };
 
+// Tells vs-jetpack's flags from limits, which arrive as the same numbers: 0 and 1 are flags
+// as a pair, and as the high one alone where it makes no sense as a limit.
+static std::array<GrainLimit, 2> limit_kinds(double low, double high,
+                                             bool float_chroma) {
+    const auto flag = [](double v) { return v == 0.0 || v == 1.0; };
+    const auto kind = [](double v) {
+        return v == 0.0 ? kLimitFull : kLimitRange;
+    };
+    if (flag(low) && flag(high)) {
+        return { kind(low), kind(high) };
+    }
+    const bool grey = float_chroma && high == 0.0 && low < 0.0;
+    return { kLimitOwn, flag(high) && !grey ? kind(high) : kLimitOwn };
+}
+
 struct GrainerSpec {
     int32_t width {}, height {}, bits {}, type {};
     float strength {};
@@ -397,6 +412,10 @@ struct FrameSite {
     }
 };
 
+static void VS_CC GrainerReleaseSums(void * object) {
+    delete static_cast<std::shared_ptr<VSGPUBuffer> *>(object);
+}
+
 static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
                                              void * instanceData,
                                              [[maybe_unused]] void ** frameData,
@@ -428,7 +447,7 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
 
     VSFrame * dst = nullptr;
     VSGPUExecContext * ctx = nullptr;
-    GpuBuffer sums {}; // the last submission takes it
+    std::shared_ptr<VSGPUBuffer> sums; // every submission of the frame holds it
     const VSFrame * src =
         vsfeel_get_frame(vsapi, n, d->node, frameCtx, d->name,
                          "the source frame could not be fetched", d->gpu.get());
@@ -438,11 +457,6 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
     const auto fail = [&](const std::string & message) -> const VSFrame * {
         if (ctx) {
             d->gpu->api->gpuExecAbandon(ctx);
-        }
-        if (sums.handle) { // which a part of the frame may still use
-            char ignored[512] {};
-            d->gpu->api->gpuExecPoolWaitIdle(d->pool, ignored, sizeof(ignored));
-            gpu_destroy_buffer(*d->gpu, sums);
         }
         vsfeel_trace_error(d->name, n, message, d->gpu.get());
         vsapi->setFilterError((d->name + ": "s + message).c_str(), frameCtx);
@@ -516,14 +530,17 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
         d->average || std::ranges::any_of(d->planes, [](const auto & plane) {
             return plane.sums != VK_NULL_HANDLE;
         });
+    GpuBuffer sums_buffer {};
     if (needs_sums) {
-        if (auto e = gpu_make_buffer(*d->gpu, core, 48, sums,
+        if (auto e = gpu_make_buffer(*d->gpu, core, 48, sums_buffer,
                                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0,
                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT);
             !e.empty()) {
             return fail("scratch buffer: " + e);
         }
-        d->gpu->vk->vkCmdFillBuffer(cmd, sums.buffer, 0, VK_WHOLE_SIZE, 0);
+        sums = { sums_buffer.handle, d->gpu->api->destroyGPUBuffer };
+        d->gpu->vk->vkCmdFillBuffer(cmd, sums_buffer.buffer, 0, VK_WHOLE_SIZE,
+                                    0);
         VkMemoryBarrier2 cleared {};
         cleared.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
         cleared.srcStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
@@ -553,7 +570,7 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
                        in[0].buffer,
                        in[colors ? 1 : 0].buffer,
                        in[colors ? 2 : 0].buffer,
-                       needs_sums ? sums.buffer : in[p].buffer };
+                       needs_sums ? sums_buffer.buffer : in[p].buffer };
         // vstools' range of a plane
         const bool chroma = plane.spec.chroma != 0;
         const float peak = static_cast<float>((1 << plane.spec.bits) - 1);
@@ -631,6 +648,11 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
                 d->gpu->api->gpuExecWritesPlane(ctx, dst, p);
             }
         }
+        if (sums) {
+            d->gpu->api->gpuExecRetain(ctx, GrainerReleaseSums,
+                                       new std::shared_ptr<VSGPUBuffer>(sums),
+                                       0);
+        }
         vsfeel_trace_mark("submit");
         uint64_t signaled = 0;
         const int error =
@@ -693,10 +715,6 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
                 return fail(e);
             }
         }
-    }
-    if (needs_sums) {
-        d->gpu->api->gpuExecUsesBuffer(ctx, sums.handle);
-        sums = {};
     }
     if (auto e = submit(); !e.empty()) {
         return fail(e);
@@ -1032,15 +1050,15 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         spec.edge_scale =
             edge_slope > 0.0 ? 1.0f / static_cast<float>(edge_slope) : 0.0f;
         if (edges.size() > 1) {
-            // 0 and 1 are flags. As values they would be the same limit as the flag or
-            // make no sense, but for a chroma of floats, see the notes.
             const size_t at = std::min<size_t>(2 * p, edges.size() - 2);
-            for (size_t side = 0; side < 2; ++side) {
-                const double v = edges[at + side];
-                plane.limits[side] = static_cast<float>(v);
-                plane.limit_kinds[side] = v == 0.0   ? kLimitFull
-                                          : v == 1.0 ? kLimitRange
-                                                     : kLimitOwn;
+            const double low = edges[at];
+            const double high = edges[at + 1];
+            plane.limits = { static_cast<float>(low),
+                             static_cast<float>(high) };
+            plane.limit_kinds =
+                limit_kinds(low, high, !whole && spec.chroma != 0);
+            if (low == 0.0 && high == 0.0) {
+                spec.edges = 0;
             }
         }
 
@@ -1219,14 +1237,8 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         // 8 bits hold the noise of 8 and 16-bit clips, as vs-noise cuts it off.
         const bool wide = whole && bits != 8 && bits != 16;
         const int per_word = !whole ? 1 : wide ? 2 : 4;
-        for (const NoisePlan & plan : noise) {
-            if (shrinks && (plan.size() > INT32_MAX ||
-                            static_cast<uint64_t>(plan.size() / per_word) * 4 >
-                                d->gpu->limits.maxStorageBufferRange)) {
-                return set_error(
-                    "\"scale\" is too small for a clip of this size.");
-            }
-        }
+        const auto too_large =
+            "\"scale\" is too small for a clip of this size."s;
         GaussRandom random { .state = state };
         std::vector<float> above(noise[0].stride);
         std::array<int32_t, 2> data_at {};
@@ -1234,6 +1246,9 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
             const NoisePlan & plan = noise[p];
             if (plan.variance == 0.0f) {
                 continue; // and nothing is drawn
+            }
+            if (shrinks && plan.size() > INT32_MAX) {
+                return set_error(too_large);
             }
             // vs-noise's offsets are bytes, but it draws them for samples.
             std::array<std::vector<int>, 2> offsets; // of a plane, and of V
@@ -1266,9 +1281,13 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
             }
             data_at[p] = place();
             needed = std::min(needed, plan.size());
-            table.resize(
+            const size_t words =
                 table.size() +
-                static_cast<size_t>((needed + per_word - 1) / per_word));
+                static_cast<size_t>((needed + per_word - 1) / per_word);
+            if (shrinks && words * 4 > d->gpu->limits.maxStorageBufferRange) {
+                return set_error(too_large);
+            }
+            table.resize(words);
             for (int x = 0; x < plan.stride; ++x) {
                 above[x] = random.next(plan.variance);
             }
