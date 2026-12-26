@@ -322,13 +322,22 @@ def test_eedi3_batch_is_capped_by_the_vram_budget():
     submission rather than overshoot.
     """
     cap, scratch, batch, source = _eedi3_batch(_trace("eedi3"))
-    assert source == "vram/12", source
+    assert source in ("vram/12", "tuned"), source
     assert batch == _planned_batch(cap, scratch), (batch, cap, scratch)
 
     # Half a frame of cap: one frame per submission, not two.
     tiny = _eedi3_batch(_trace("eedi3", {"VSFEEL_EEDI3_SCRATCH_MB": str(int(scratch * 1.5))}))
     assert tiny[2] == 1, tiny
     assert tiny[0] == int(scratch * 1.5), tiny
+
+
+@pytest.mark.parametrize("which, most", [("eedi3_4k", 448), ("eedi3aa_4k", 640)])
+def test_eedi3_batch_is_smaller_on_an_rtx_4090(which, most):
+    """That card gets much slower with more scratch memory in a batch."""
+    card = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE), "VSFEEL_LIMIT_COMPUTE_UNITS": "128"}
+    cap, scratch, batch, _ = _eedi3_batch(_trace(which, card))
+    assert 0 < cap <= most, cap
+    assert batch == _planned_batch(cap, scratch), (batch, cap, scratch)
 
 
 @pytest.mark.parametrize("which", ["eedi3_4k", "eedi3aa_4k"], ids=["eedi3", "eedi3aa"])

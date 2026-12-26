@@ -894,7 +894,8 @@ vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
     vsfeel_devices::Tuning t = vsfeel_devices::tuning_for(
         vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", gpu.vendor_id),
         vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_ID", gpu.driver_id),
-        vsfeel_limit_u32("VSFEEL_LIMIT_WARPS_PER_SM", gpu.warps_per_sm));
+        vsfeel_limit_u32("VSFEEL_LIMIT_WARPS_PER_SM", gpu.warps_per_sm),
+        vsfeel_limit_u32("VSFEEL_LIMIT_COMPUTE_UNITS", gpu.compute_units));
 
     // BM3D's fused kernel lives off comparing four samples at once.
     t.bm3d_split_kernel = t.bm3d_split_kernel || !gpu.fast_dot4x8;

@@ -2881,6 +2881,16 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
         constexpr int kMaxBatch = 16;
         const VkDeviceSize budget = vsfeel_vram_limit(*d->gpu, core);
         VkDeviceSize cap = budget > 0 ? budget / kCapDivisor : ~VkDeviceSize(0);
+        // An RTX 4090 gets much slower with more (notes/EEDI3AA.md).
+        const auto tuning = vsfeel_tuning(*d->gpu);
+        const VkDeviceSize tuned =
+            VkDeviceSize(d->aa || d->horiz ? tuning.eedi3h_batch_mib
+                                           : tuning.eedi3_batch_mib)
+            << 20;
+        const bool tuned_on = tuned > 0 && tuned < cap;
+        if (tuned_on) {
+            cap = tuned;
+        }
         // The sweep knob is the cap, not the result: a workload that wants to
         // know what a smaller device would plan changes only this.
         const int scratch_mib = env_int("VSFEEL_EEDI3_SCRATCH_MB", 0);
@@ -2908,7 +2918,9 @@ static void vsfeel_eedi3_create(const VSMap * in, VSMap * out,
                     "[eedi3] batch cap=%.17g MiB (%s) scratch=%.17g MiB "
                     "batch=%d\n",
                     static_cast<double>(cap) / (1024.0 * 1024.0),
-                    scratch_mib > 0 ? "knob" : "vram/12",
+                    scratch_mib > 0 ? "knob"
+                    : tuned_on      ? "tuned"
+                                    : "vram/12",
                     static_cast<double>(d->scratch_bytes) / (1024.0 * 1024.0),
                     d->batches.size);
         }
