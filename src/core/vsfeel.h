@@ -471,6 +471,9 @@ struct GPUDevice {
     uint32_t compute_units { 8 };
     // Warps an NVIDIA SM holds, 0 elsewhere. Turing's are the last with 32.
     uint32_t warps_per_sm {};
+    // VkPhysicalDeviceComputeShaderDerivativesPropertiesKHR::meshAndTaskShaderDerivatives.
+    // Of NVIDIA's cards from Turing on, only the 50 series reports it.
+    bool mesh_derivatives {};
     uint32_t queue_family {};
     // VkQueueFamilyProperties::timestampValidBits for the core's compute queue
     // family. Zero means a vkCmdWriteTimestamp2 there is invalid usage, so the
@@ -501,6 +504,12 @@ struct GPUDevice {
     // shaderBufferFloat32AtomicAdd specifically -- atomic exchange support
     // alone does not let a kernel use atomicAdd on a float buffer.
     bool feat_atomic_float32_add { false };
+    // VkPhysicalDeviceVulkan12Features::shaderFloat16 -- optional in the core's
+    // baseline, enabled whenever the physical device supports it.
+    bool feat_shader_float16 { false };
+    // VkPhysicalDeviceFloatControlsProperties::shaderRoundingModeRTEFloat16 --
+    // required by SPIR-V modules that declare RoundingModeRTE 16 (VUID 06302).
+    bool feat_shader_rte_float16 { false };
     // Whether the GPU has an instruction for the dot product of four unsigned
     // bytes; without one the shader still runs, on shifts and multiplies.
     bool fast_dot4x8 { false };
@@ -1921,6 +1930,7 @@ class GpuPipelines {
 // Filter registration
 // ---------------------------------------------------------------------------
 
+void vsfeel_register_artcnn(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_basedaa(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_bilateral(const VSPLUGINAPI * vspapi, VSPlugin * plugin);
 void vsfeel_register_bm3d(const VSPLUGINAPI * vspapi, VSPlugin * plugin);

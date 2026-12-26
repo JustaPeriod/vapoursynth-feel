@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - FineDehalo accepts `thmi`, `thma`, `thlimi`, and `thlima` above 255 on float clips, matching vs-jetpack
 - `core.vsfeel.Compensate`, a GPU version of MVUtensils' filter that can also return all moved neighbors in one clip for a temporal denoiser
 - `core.vsfeel.AddNoise`, a GPU version of vs-noise, the noise inside Grainer on its own
+- `core.vsfeel.Model` runs ArtCNN's ONNX files like a vs-mlrt plugin, and `vsfeel.Backend.VSFEEL` does it for vs-jetpack's `ArtCNN`
 
 ### Fixed
 

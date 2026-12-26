@@ -115,6 +115,11 @@ for path in "${paths[@]}"; do
             add_test tests/test_dehalo.py
             add_test tests/test_grainer.py
             add_test tests/test_basedaa.py ;;
+        tests/artcnn_network.py)
+            add_test tests/test_artcnn.py
+            add_test tests/test_lifecycle.py
+            add_test tests/test_resources.py
+            add_test tests/test_validation.py ;;
         tests/composed_deband_mask.py)
             add_test tests/test_deband_mask.py ;;
         tests/bm3d_oracle.py)

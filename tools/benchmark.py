@@ -326,6 +326,8 @@ def make_vpy(
             f"clip = core.resize.Point(clip, round(clip.width * {scale}), "
             f"round(clip.height * {scale}))\n"
         )
+    if "vsscale." in chain:  # where ArtCNN's files are
+        extra = f"import vsscale\n{extra}"
     # The default path also defines `clip_gpu`: the same frames, already resident
     # on the device. The upload happens while the script is evaluated (before
     # vspipe starts timing), exactly like the CPU preload, so a GPU-capable filter
@@ -780,6 +782,8 @@ PLUGINS = {
     "mvu": Plugin("mvu"),
     # Repair's oracle: zsmooth's CPU Repair.
     "zsmooth": Plugin("zsmooth"),
+    # ArtCNN's oracle: ncnn, as vs-jetpack runs it by default.
+    "ncnn": Plugin("ncnn", loader="import vsscale"),
 }
 
 
@@ -1376,7 +1380,36 @@ def _hysteresis_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> di
     return {name: f"core.{name}.Hysteresis({seeds}, {clip})" for name in ("vsfeel", "hysteresis")}
 
 
+_ARTCNN_LUMA_MODELS = frozenset(
+    {"C4F16", "C4F16_DN", "C4F16_DS", "C4F32", "C4F32_DN", "C4F32_DS", "R8F64", "R16F96"}
+)
+
+
+def _artcnn_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
+    model = ns.artcnn_model
+    if model not in _ARTCNN_LUMA_MODELS:
+        raise SystemExit(
+            f"--artcnn-args: unsupported model {model!r} "
+            f"(luma models only: {', '.join(sorted(_ARTCNN_LUMA_MODELS))})"
+        )
+    return {
+        "vsfeel": f"core.vsfeel.Model({clip}, vsscale.get_model_path('ArtCNN', 'ArtCNN_{model}'))",
+        "ncnn": f"vsscale.ArtCNN.{model}(backend=vsscale.Backend.NCNN).supersample({clip})",
+    }
+
+
 FILTERS: dict[str, FilterSpec] = {
+    "artcnn": FilterSpec(
+        title="ArtCNN",
+        args=[
+            Arg("model", "artcnn_model", str, "R8F64", "ArtCNN network, as vs-jetpack names it"),
+        ],
+        build=_artcnn_build,
+        input="depth(get_y(clip), 16)",
+        synth_format="vs.GRAY16",
+        # ncnn runs on the GPU but takes its frames from RAM.
+        gpu_plugins=frozenset({"vsfeel"}),
+    ),
     "bm3d": FilterSpec(
         title="BM3D",
         args=[

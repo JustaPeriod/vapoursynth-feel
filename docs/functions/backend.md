@@ -45,6 +45,8 @@ with vsfeel.Backend():
 <!-- The extra download is a workaround: remove this paragraph with _cpu_in_cpu_out in vsfeel/backend.py. -->
 If the clip is in CPU memory, the result comes back to CPU memory too, because vs-jetpack cannot merge CPU and GPU clips yet. This adds one download for each `bilateral` or `gauss_blur` call. Calling either directly with `backend=vsfeel.Backend` returns a GPU clip.
 
+`ArtCNN` in vs-jetpack's `vsscale` takes `backend=vsfeel.Backend.VSFEEL`, see [Model](../filters/model.md).
+
 When vapoursynth-feel has its own filter, use it instead: [BasedAA](../filters/basedaa.md) is faster than `based_aa` with this backend.
 
 ## Scalers and antialiasers

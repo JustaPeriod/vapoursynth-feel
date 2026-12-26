@@ -4,7 +4,7 @@
 automatically whenever you read or edit anything under `notes/`. The fixed
 shape, the budget and the rules that do not bend are requirements.
 
-One file per filter (`ANALYSE.md`, `AWARP.md`, `BASEDAA.md`, `BILATERAL.md`, `BM3D.md`,
+One file per filter (`ANALYSE.md`, `ARTCNN.md`, `AWARP.md`, `BASEDAA.md`, `BILATERAL.md`, `BM3D.md`,
 `BOX.md`, `DEBAND.md`, `DEBLOCK.md`, `DEGRAIN.md`, `DEHALO.md`, `DERING.md`, `DFTTEST.md`,
 `EDGING.md`, `EEDI3.md`, `EEDI3AA.md`, `GAUSSBLUR.md`, `GRAINER.md`, `HYSTERESIS.md`,
 `NLMEANS.md`, `NNEDI3.md`, `REPAIR.md`, `RETINEX.md`, `SHARP.md`, `WNNM.md`), plus

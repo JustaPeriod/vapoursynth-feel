@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any, Self
 if TYPE_CHECKING:
     import vapoursynth as vs
 
+    from .mlrt import VSFEEL
+
 __all__ = ["Backend", "FeelBackend"]
 
 # Guards the context manager below. The vsrgtools singletons are global, so two
@@ -237,6 +239,13 @@ class FeelBackend:
             return self._dispatch("EEDI3H", (clip, field, *args), tclips | kwargs)
         clip, tclips = self.transpose(clip, sclip=sclip, mclip=mclip, **kwargs)
         return self.EEDI3(clip, field, *args, **tclips).std.Transpose()
+
+    @property
+    def VSFEEL(self) -> type[VSFEEL]:
+        """The backend for vsscale's ``ArtCNN``, which only takes its own classes."""
+        from .mlrt import VSFEEL
+
+        return VSFEEL
 
     @property
     def plugin(self) -> _FeelBM3DPlugin:

@@ -1,0 +1,383 @@
+"""Tests of core.vsfeel.Model, which runs ArtCNN's networks from ONNX files.
+
+The tests write small networks with random weights and compare the filter with the same
+network computed in numpy. ArtCNN's own files are tested where vs-jetpack has them.
+"""
+
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pytest
+import vapoursynth as vs
+
+from artcnn_network import Network
+
+core = vs.core
+
+# ---------------------------------------------------------------------------
+# Clips
+# ---------------------------------------------------------------------------
+
+
+def _codes(fmt, full):
+    """Scale and offset of 16-bit luma and chroma for 0..1, or None for floats."""
+    if core.get_video_format(fmt).sample_type == vs.FLOAT:
+        return None
+    luma, chroma = (65535, 0), (65535, 0.5)
+    if not full:
+        luma, chroma = (56064, 4096), (57344, 4096)
+    return [luma] * 3 if fmt == vs.RGB48 else [luma, chroma, chroma]
+
+
+def _clip(pictures: np.ndarray, fmt: int, full: bool | None = None) -> vs.VideoNode:
+    """A clip from pictures in 0..1, [frame][plane][y][x], marked with `full` as _Range."""
+    codes = _codes(fmt, full if full is not None else fmt == vs.RGB48)
+
+    def fill(n, f):
+        out = f.copy()
+        for p, plane in enumerate(pictures[n]):
+            if codes:
+                plane = np.round(plane * codes[p][0] + codes[p][1]).clip(0, 65535)
+            np.asarray(out[p])[:] = plane
+        if full is not None:
+            out.props["_Range"] = int(full)
+        return out
+
+    count, _, height, width = pictures.shape
+    blank = core.std.BlankClip(width=width, height=height, format=fmt, length=count)
+    return blank.std.ModifyFrame(blank, fill)
+
+
+def _planes(node: vs.VideoNode, n: int = 0) -> np.ndarray:
+    with node.std.GPUDownload().get_frame(n) as frame:
+        return np.stack([np.asarray(plane).copy() for plane in frame])
+
+
+def _picture(planes: int, width: int = 67, height: int = 53, frames: int = 1) -> np.ndarray:
+    """Noise above, hard edges below."""
+    out = np.random.default_rng(3).random((frames, planes, height, width))
+    y, x = np.mgrid[:height, :width]
+    edges = [(x // 3 + y // 4) % 2, (x > y * 1.4) ^ (x % 17 == 0), (x // 9) % 2]
+    out[:, :, height // 2 :] = np.stack(edges[:planes])[:, height // 2 :]
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Pictures
+# ---------------------------------------------------------------------------
+
+# Half floats inside cost at most this much; measured 0.0047.
+LIMIT = 0.01
+
+GRAY = (vs.GRAYS, vs.GRAYH, vs.GRAY16)
+YUV = (vs.YUV444PS, vs.YUV444PH, vs.YUV444P16)
+RGB = (vs.RGBS, vs.RGBH, vs.RGB48)
+
+
+@pytest.mark.parametrize(
+    "layout,width,planes_in,planes_out,formats",
+    [
+        ("C", 16, 1, 4, GRAY),
+        ("C", 32, 1, 4, GRAY),
+        ("R", 64, 1, 4, GRAY),
+        ("R", 96, 1, 4, GRAY),
+        ("R", 64, 1, 1, GRAY),
+        ("R", 64, 3, 2, YUV),
+        ("R", 64, 3, 3, YUV),
+        ("R", 64, 3, 3, RGB),
+        ("C", 16, 3, 3, RGB[2:]),
+        ("C", 32, 3, 2, YUV[2:]),
+        ("R", 96, 3, 3, RGB[2:]),
+        ("R", 16, 1, 4, GRAY[:1]),
+        ("C", 64, 1, 4, GRAY[:1]),
+    ],
+)
+def test_pictures_match_numpy(tmp_path, layout, width, planes_in, planes_out, formats):
+    """Every pair of first and last kernel, both layouts, and every depth and range."""
+    network = Network(layout, width, planes_in, planes_out)
+    path = network.write(tmp_path)
+    picture = _picture(planes_in)
+    want = network.run(picture[0])
+    for fmt in formats:
+        ranges = (None,) if core.get_video_format(fmt).sample_type == vs.FLOAT else (None, 0, 1)
+        for full in ranges:
+            source = _clip(picture, fmt, full)
+            got = _planes(core.vsfeel.Model(source, path)).astype(np.float64)
+            codes = _codes(fmt, full if full is not None else fmt == vs.RGB48)
+            if codes:
+                got = np.stack([(p - off) / scale for p, (scale, off) in zip(got, codes)])
+            if planes_out == 2:  # planes 1 and 2
+                got = got[1:]
+            assert got.shape == want.shape
+            assert np.abs(got - want).max() <= LIMIT, (fmt.name, full)
+
+
+@pytest.mark.parametrize("half", [False, True], ids=["float32", "float16"])
+def test_weights_in_both_types(tmp_path, half):
+    """vs-jetpack converts files to half floats for its other backends."""
+    network = Network("R", 16)
+    picture = _picture(1)
+    got = _planes(core.vsfeel.Model(_clip(picture, vs.GRAYS), network.write(tmp_path, half=half)))
+    assert np.abs(got - network.run(picture[0])).max() <= LIMIT
+
+
+@pytest.mark.parametrize("planes_in,planes_out", [(1, 4), (3, 2), (3, 3)])
+def test_flexible_output(tmp_path, planes_in, planes_out):
+    """vs-mlrt's way to return any number of planes, without leaving the GPU."""
+    path = Network("C", 16, planes_in, planes_out).write(tmp_path)
+    clip = _clip(_picture(planes_in), vs.GRAYS if planes_in == 1 else vs.YUV444PS)
+    clip = clip.std.SetFrameProps(_DurationNum=1001, Tag=42)
+    whole = core.vsfeel.Model(clip, path)
+    out = core.vsfeel.Model(clip, path, flexible_output_prop="Plane")
+    count = {4: 1, 2: 2, 3: 3}[planes_out]
+    assert out["num_planes"] == count
+    planes = [out["clip"].std.PropToClip(f"Plane{i}") for i in range(count)]
+    assert all(x.gpu_resident and x.format.id == vs.GRAYS for x in planes)
+    want = _planes(whole)
+    if planes_out == 2:
+        np.testing.assert_array_equal(want[0], _planes(clip.std.GPUUpload())[0])
+        want = want[1:]
+    np.testing.assert_array_equal(np.concatenate([_planes(x) for x in planes]), want)
+    for node in (whole, *planes):
+        props = node.get_frame(0).props
+        assert (props["_DurationNum"], props["Tag"]) == (1001, 42)
+
+
+@pytest.mark.parametrize("width,height", [(126, 74), (67, 53)])
+@pytest.mark.parametrize(
+    "layout,channels,planes_in,planes_out,fmt",
+    [
+        ("C", 16, 1, 4, vs.GRAYS),
+        ("C", 32, 1, 4, vs.GRAY16),
+        ("R", 64, 1, 4, vs.GRAYH),
+        ("R", 96, 1, 4, vs.GRAYS),
+        ("R", 64, 3, 2, vs.YUV444P16),
+        ("R", 64, 3, 3, vs.RGBS),
+    ],
+)
+def test_strips_and_kernels(
+    monkeypatch, tmp_path, layout, channels, planes_in, planes_out, fmt, width, height
+):
+    """The picture doesn't depend on the strips, the kernel, or how it is recorded."""
+    path = Network(layout, channels, planes_in, planes_out).write(tmp_path)
+    clip = _clip(_picture(planes_in, width, height), fmt).std.GPUUpload()
+    monkeypatch.setenv("VSFEEL_ARTCNN_COOPMAT", "0")
+
+    def render(strip, tiles, recorded):
+        monkeypatch.setenv("VSFEEL_ARTCNN_STRIP_H", str(strip))
+        monkeypatch.setenv("VSFEEL_ARTCNN_TILES", str(tiles))
+        monkeypatch.setenv("VSFEEL_ARTCNN_SEC_CB", str(recorded))
+        return _planes(core.vsfeel.Model(clip, path))
+
+    whole = render(0, 1, 0)
+    settings = [(32, 1, 0), (32, 2, 0), (32, 1, 1)] + [(32, 4, 1)] * (channels == 32)
+    for setting in settings:
+        np.testing.assert_array_equal(render(*setting), whole, err_msg=str(setting))
+
+
+@pytest.mark.parametrize("planes_in,planes_out,fmt", [(1, 4, vs.GRAYS), (3, 2, vs.YUV444P16)])
+@pytest.mark.parametrize("flexible", [False, True])
+def test_frames_at_once(monkeypatch, tmp_path, planes_in, planes_out, fmt, flexible):
+    """Frames requested together share the scratch memory and are what each is alone."""
+    count = 8
+    clip = _clip(_picture(planes_in, frames=count), fmt).std.GPUUpload()
+    path = Network("R", 32, planes_in, planes_out).write(tmp_path)
+    monkeypatch.setenv("VSFEEL_ARTCNN_STRIP_H", "32")
+    monkeypatch.setenv("VSFEEL_ARTCNN_SEC_CB", "1")
+
+    def make():
+        if not flexible:
+            return core.vsfeel.Model(clip, path)
+        out = core.vsfeel.Model(clip, path, flexible_output_prop="Plane")["clip"]
+        return out.std.PropToClip("Plane0")
+
+    alone, together = make(), make()
+    start = threading.Barrier(count)
+
+    def fetch(n):
+        start.wait()
+        return _planes(together, n)
+
+    with ThreadPoolExecutor(count) as pool:
+        got = list(pool.map(fetch, range(count)))
+    for n in range(count):
+        np.testing.assert_array_equal(got[n], _planes(alone, n))
+
+
+# ---------------------------------------------------------------------------
+# What it refuses
+# ---------------------------------------------------------------------------
+
+
+def _node(network, op, nth=0):
+    return [node for node in network.nodes if node[0] == op][nth]
+
+
+def _set(op, nth=0, **attributes):
+    return lambda network: _node(network, op, nth)[3].update(attributes)
+
+
+def _rewire(op, position, name, nth=0):
+    def change(network):
+        _node(network, op, nth)[1][position] = name
+
+    return change
+
+
+def _weight(name, value):
+    return lambda network: network.weights.update({name: value})
+
+
+def _add_node(network):
+    network.nodes.append(["Identity", [network.nodes[-1][2]], "extra", {}])
+
+
+def _swap_relu(network):
+    _node(network, "Relu")[0] = "LeakyRelu"
+
+
+@pytest.mark.parametrize(
+    "network,change,match",
+    [
+        (("C", 16), _set("Conv", strides=[2, 2]), "'Conv' .* unsupported 'strides'"),
+        (("C", 16), _set("Conv", 1, dilations=[2, 2]), "unsupported 'dilations'"),
+        (("C", 16), _set("Conv", group=16), "unsupported 'group'"),
+        (("C", 16), _set("Conv", auto_pad="VALID"), "unsupported 'auto_pad'"),
+        (("C", 16), _set("Conv", auto_pad="NOTSET"), "has no padding"),
+        (("C", 16), _set("DepthToSpace", mode="CRD"), "unsupported 'mode'"),
+        (("C", 16), _set("DepthToSpace", blocksize=4), "unsupported 'blocksize'"),
+        (("C", 16), _swap_relu, "'LeakyRelu' .* where a block of ArtCNN belongs"),
+        (("C", 16), _add_node, "'Identity' .* where the end of the network belongs"),
+        (("C", 16), _rewire("Add", 1, "Relu_2"), "'Add' .* does not have the inputs"),
+        (("R", 16), _rewire("Add", 1, "input"), "'Add' .* does not have the inputs"),
+        (("R", 16), _rewire("Mul", 0, "input"), "'Mul' .* does not have the inputs"),
+        (("R", 16), _rewire("Conv", 0, "Conv_0", 2), "'Conv' .* does not have the inputs"),
+        (("C", 16), _rewire("Conv", 1, "gone"), "needs a constant from the file as input 1"),
+        (("C", 16), _weight("one", np.float32(6)), "does not limit to 0 and 1"),
+        (("C", 16), _weight("b1", np.zeros(8, "f4")), "a bias of the wrong shape"),
+        (("C", 16), _weight("b1", np.zeros(16)), "'b1' is neither float32 nor float16"),
+        (("C", 16), _weight("b1", np.full(16, np.nan, "f4")), "'b1' has infinite values"),
+        (("C", 16), _weight("w1", np.zeros((16, 16, 5, 5), "f4")), "not a 3x3 convolution"),
+        (("C", 128), lambda network: None, "from 1 to 128 channels"),
+        (("R", 16, 3, 4), lambda network: None, "from 3 to 4 with DepthToSpace"),
+        (("R", 16, 1, 3), lambda network: None, "from 1 to 3 without DepthToSpace"),
+    ],
+)
+def test_other_networks_are_refused(tmp_path, network, change, match):
+    """By their wiring, not only by the names of their nodes, and with the reason."""
+    network = Network(*network)
+    change(network)
+    with pytest.raises(vs.Error, match=match):
+        core.vsfeel.Model(core.std.BlankClip(format=vs.GRAYS), network.write(tmp_path))
+
+
+def test_damaged_files_are_refused(tmp_path):
+    """Any file cut short or with one bit changed gives an error or a picture, no crash."""
+    path = tmp_path / "network.onnx"
+    clip = core.std.BlankClip(format=vs.GRAYS, width=32, height=32, length=1)
+    data = Network("R", 16, blocks=1).file()
+    rng = np.random.default_rng(5)
+    for size in rng.integers(0, len(data), 100):
+        path.write_bytes(data[:size])
+        with pytest.raises(vs.Error, match="can't run"):
+            core.vsfeel.Model(clip, str(path))
+    # The last bytes hold the nodes' names and the shapes, the others mostly weights.
+    refused = 0
+    for bit in rng.integers(0, 8 * 1200, 200):
+        changed = bytearray(data)
+        changed[bit // 8] ^= 1 << bit % 8
+        path.write_bytes(changed)
+        try:
+            core.vsfeel.Model(clip, str(path))
+        except vs.Error as error:
+            assert "can't run" in str(error)
+            refused += 1
+    assert refused > 100
+    with pytest.raises(vs.Error, match="no such file"):
+        core.vsfeel.Model(clip, str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "planes,fmt,kwargs,match",
+    [
+        ((1, 4), vs.GRAY8, {}, "16-bit integer, half float, and 32-bit float"),
+        ((1, 4), vs.GRAY10, {}, "16-bit integer, half float, and 32-bit float"),
+        ((1, 4), vs.YUV444P16, {}, "needs a GRAY clip"),
+        ((3, 2), vs.GRAYS, {}, "needs a YUV444 clip"),
+        ((3, 2), vs.YUV420P16, {}, "needs a YUV444 clip"),
+        ((3, 2), vs.RGBS, {}, "needs a YUV444 clip"),
+        ((3, 3), vs.YUV422PS, {}, "needs an RGB or YUV444 clip"),
+        ((1, 4), vs.GRAYS, {"tilesize": [64, 48], "overlap": [32, 0]}, "tilesize must be"),
+        ((1, 4), vs.GRAYS, {"tilesize": 65}, "tilesize must be"),
+    ],
+)
+def test_wrong_clips_and_arguments(tmp_path, planes, fmt, kwargs, match):
+    path = Network("C", 16, *planes).write(tmp_path)
+    clip = core.std.BlankClip(width=64, height=48, format=fmt, length=1)
+    with pytest.raises(vs.Error, match=match):
+        core.vsfeel.Model(clip, path, **kwargs)
+    with pytest.raises(vs.Error, match="exactly one clip"):
+        core.vsfeel.Model([clip, clip], path)
+
+
+# ---------------------------------------------------------------------------
+# Through vs-jetpack
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("gpu", [False, True])
+def test_vsscale_backend(monkeypatch, tmp_path, gpu):
+    """vsscale's own scalers with our backend: their range, planes, and frames' place."""
+    onnx = pytest.importorskip("vsscale.onnx")
+    from vsfeel import Backend
+
+    luma = Network("C", 16)
+    chroma = Network("C", 16, 3, 2)
+    files = {"C4F16": luma.write(tmp_path)}
+    (tmp_path / "chroma").mkdir()
+    files["R8F64_Chroma"] = chroma.write(tmp_path / "chroma")
+    monkeypatch.setattr(onnx, "_get_onnx_model", lambda _, name, func: files[name[7:]])
+    picture = _picture(3)
+    clip = core.akarin.Expr(_clip(picture, vs.YUV444PS), ["", "x 0.5 -"])
+    if gpu:
+        clip = clip.std.GPUUpload()
+
+    # tiles make no seams here
+    scaler = onnx.ArtCNN.C4F16(backend=Backend.VSFEEL, tiles=2)
+    doubled = scaler.supersample(clip.std.ShufflePlanes(0, vs.GRAY))
+    assert np.abs(_planes(doubled) - luma.run(picture[0, :1])).max() <= LIMIT
+    assert onnx.ArtCNN.C4F16(backend=Backend.VSFEEL()).supersample(clip).format.id == vs.YUV444PS
+
+    better = onnx.ArtCNN.R8F64_Chroma(backend=Backend.VSFEEL).scale(clip)
+    want = np.concatenate([picture[0, :1], chroma.run(picture[0]) - 0.5])
+    assert np.abs(_planes(better) - want).max() <= LIMIT
+
+    gray = clip.std.ShufflePlanes(0, vs.GRAY)
+    direct = Backend.VSFEEL().inference(gray, files["C4F16"], (0, 0), (gray.width, gray.height))
+    assert direct.gpu_resident == gpu
+
+
+def _released():
+    """ArtCNN's own files, where vs-jetpack has downloaded them for all scripts."""
+    try:
+        from vsscale import get_model_folder
+
+        return sorted(get_model_folder("ArtCNN", global_=True).glob("*.onnx"))
+    except (ImportError, FileExistsError):  # its name for a missing folder
+        return []
+
+
+@pytest.mark.skipif(not _released(), reason="vsscale onnx download ArtCNN --global")
+@pytest.mark.parametrize("path", _released(), ids=lambda path: path.stem)
+def test_released_networks_run(path):
+    """That no released file is refused; the small networks above check the pictures."""
+    for fmt in (vs.GRAYS, vs.YUV444PS):
+        try:
+            node = core.vsfeel.Model(core.std.BlankClip(format=fmt, length=1), str(path))
+        except vs.Error as error:
+            assert "needs a" in str(error)
+        else:
+            assert np.isfinite(_planes(node)).all()
+            return
+    pytest.fail(f"{path.name} takes neither gray nor YUV444")

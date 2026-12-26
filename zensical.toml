@@ -27,6 +27,7 @@ nav = [
     ] },
     { "Interpolation" = [
         { "EEDI3" = "filters/eedi3.md" },
+        { "Model (ArtCNN)" = "filters/model.md" },
         { "NNEDI3" = "filters/nnedi3.md" },
     ] },
     { "Antialiasing" = [
