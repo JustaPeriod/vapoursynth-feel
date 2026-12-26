@@ -60,7 +60,7 @@ core.vsfeel.Grainer(
 - ### `temporal`
     (float[], default: `[0, 0]`): Blends grain across neighboring frames so it shimmers less, given as `[weight (0..1), radius (0..15)]`.
 - ### `protect_edges`, `protect_edges_blend`
-    (float[] / float, defaults: 1, 0): Keeps grain from pushing near-black or near-white pixels out of range (`0` turns it off, or pass custom `[low, high]` limits per plane). `protect_edges_blend` fades grain out smoothly near those limits, in the clip's native scale (in 16-bit integer, `256` equals one 8-bit step).
+    (float[] / float, defaults: 1, 0): Keeps grain from pushing near-black or near-white pixels out of range (`0` turns it off, or pass custom `[low, high]` limits per plane). In such a pair, `1` stands for the usual limit of that side and `0` for the darkest or brightest value the format has, so `[1, 0]` is vs-jetpack's `(True, False)`. `protect_edges_blend` fades grain out smoothly near those limits, in the clip's native scale (in 16-bit integer, `256` equals one 8-bit step).
 - ### `protect_neutral_chroma`, `protect_neutral_chroma_blend`
     (int / float, defaults: on for YUV, 2 on an 8-bit scale): Keeps color grain off neutral gray areas. `protect_neutral_chroma_blend` is the fade range around gray, in the clip's native scale.
 - ### `luma_scaling`

@@ -269,6 +269,34 @@ def test_own_limits():
     assert all(np.array_equal(a, b) for a, b in zip(got, pixels(want, 2), strict=True))
 
 
+@pytest.mark.parametrize("full", [0, 1], ids=["limited", "full"])
+@pytest.mark.parametrize("fmt", [vs.YUV420P8, vs.YUV420P10, vs.YUV420P16, vs.YUV420PS])
+def test_limits_as_flags(fmt, full):
+    """One for each side, on luma and chroma close to the ends of both ranges."""
+    info = core.get_video_format(fmt)
+    whole = info.sample_type == vs.INTEGER
+    unit = 1 << (info.bits_per_sample - 8) if whole else 1 / 255
+
+    def strip(code):
+        colors = [code * unit, *[(code if whole else code - 127.5) * unit] * 2]
+        return core.std.BlankClip(None, 128, 128, fmt, length=1, color=colors)
+
+    clip = core.std.StackHorizontal([strip(code) for code in (3, 19, 90, 232, 237, 252)])
+    clip = core.std.SetFrameProps(clip, _Range=full)
+    own = 12 * unit
+    for edges in ([True, True], [True, False], [False, True], [own, False], [False, False]):
+        for blend in (0.0, 4.0 * unit):
+            assert_matches(
+                clip,
+                "gauss",
+                (0,),
+                strength=[30, 30],
+                protect_neutral_chroma=0,
+                protect_edges=edges,
+                protect_edges_blend=blend,
+            )
+
+
 @pytest.mark.parametrize("blend", [0.05, 0.6])
 def test_blend_of_the_limits_on_float_chroma(blend):
     """vs-jetpack takes the lowest value off twice, so its limits are half the range away."""

@@ -65,6 +65,8 @@ What the reference does and the filter copies:
   neutral grey is a bit above a half. The average is a float there, so `levelled` rounds it to one.
 - `neutral_out` leaves the clip in planes that are left out, unless `protect_edges` is off or
   `luma_scaling` is on, which makes them grey.
+- A single `False` in a pair of `protect_edges` is a limit at the end of the full range, not none.
+  Only two of them turn it off.
 - With `protect_edges_blend` the limits of float chroma are half a range further away, as the
   expression takes the lowest value off twice. So they hardly protect anything.
 - akarin's Expr multiplies by the reciprocal and fuses `a * b + c`. `fused` does that with the
@@ -81,6 +83,11 @@ What differs on purpose:
 - placebo rounds 8-bit samples, vs-placebo dithers the first plane: a quarter of its samples are a
   code off. It also numbers its grain by the order in which frames are asked for, this filter
   by the frame.
+- 0 and 1 in a pair of `protect_edges` are always flags, as arguments don't tell a bool from a
+  number. As the low limit of whole samples or float luma, 0 is the same either way, and so is 1 as
+  the high one of float luma. A low 1 or a high 0 would leave no grain there. What is lost are
+  limits of exactly 0 and 1 for float chroma, where the flags mean -0.5 and 0.5, and a low one of
+  code 1. A number close by, such as 0.0001, does the same.
 - `_Range` counts for each frame. vs-jetpack looks at the first one.
 - `scale` refuses interlaced frames, as resize would scale their fields one by one. The mask of
   `luma_scaling` does follow the fields.
@@ -156,6 +163,8 @@ within 2.4 standard errors of 0, and the spectrum is flat.
 ## Historical
 
 - **2026-12-24 — first version.**
+- **2026-12-26 — flags in a pair of `protect_edges`.** They were read as limits of 0 and 1, which
+  left no grain. No perf change.
 - **2026-12-26 — `scale` below 1.** The other kernels keep their instructions, no perf change.
 
 ## Open work

@@ -65,6 +65,10 @@ constexpr std::array<const char *, kTypes> kTypeNames {
     "gauss", "perlin", "simplex", "fbm_simplex", "poisson", "placebo"
 };
 
+// Where grain has to end on one side: at the end of the clip's range, at that of the full
+// one, or at a value of the user's.
+enum GrainLimit { kLimitRange, kLimitFull, kLimitOwn };
+
 struct GrainerSpec {
     int32_t width {}, height {}, bits {}, type {};
     float strength {};
@@ -111,7 +115,8 @@ struct GrainerPush {
 struct GrainerPlane {
     bool process {};
     GrainerSpec spec {};
-    std::array<float, 2> limits {}; // from the user
+    std::array<GrainLimit, 2> limit_kinds {}; // low and high
+    std::array<float, 2> limits {};           // for kLimitOwn
     // Places and lengths of the scaling tables. Behind each other are those for the places
     // where samples can sit: across, on the left or centred; down, centred, at the top or
     // at the bottom, for whole frames, bottom fields and top fields.
@@ -129,7 +134,6 @@ struct GrainerData {
     // Of the frames of grain that belong to frame 0, the first one, and how many follow
     int first_frame {}, more_frames {};
     bool scaled {};
-    bool own_limits {}; // protect_edges has them
     float color_slope { -1.0f };
 
     std::shared_ptr<GPUDevice> gpu;
@@ -554,12 +558,19 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
         const bool chroma = plane.spec.chroma != 0;
         const float peak = static_cast<float>((1 << plane.spec.bits) - 1);
         const float step = static_cast<float>(1 << (plane.spec.bits - 8));
-        std::array<float, 2> limits =
-            !whole ? std::array { chroma ? -0.5f : 0.0f, chroma ? 0.5f : 1.0f }
-            : full ? std::array { 0.0f, peak }
-                   : std::array { 16 * step, (chroma ? 240 : 235) * step };
-        if (d->own_limits) {
-            limits = plane.limits;
+        const std::array<float, 2> ends =
+            whole ? std::array { 0.0f, peak }
+                  : std::array { chroma ? -0.5f : 0.0f, chroma ? 0.5f : 1.0f };
+        std::array<float, 2> limits = ends;
+        if (whole && !full) {
+            limits = { 16 * step, (chroma ? 240 : 235) * step };
+        }
+        for (size_t side = 0; side < 2; ++side) {
+            if (plane.limit_kinds[side] == kLimitFull) {
+                limits[side] = ends[side];
+            } else if (plane.limit_kinds[side] == kLimitOwn) {
+                limits[side] = plane.limits[side];
+            }
         }
         float slope = d->color_slope;
         if (slope < 0.0f) { // 2 of 8 bits
@@ -856,8 +867,10 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         return set_error("\"protect_edges\" takes 0, 1, or a lowest and a "
                          "highest value for each plane.");
     }
-    const bool protects = edges.empty() || edges.size() > 1 || edges[0] != 0.0;
-    d->own_limits = edges.size() > 1;
+    // As in vs-jetpack, two flags of 0 turn it off, and one of them does not.
+    const bool protects =
+        edges.empty() ||
+        std::ranges::any_of(edges, [](double v) { return v != 0.0; });
     d->color_slope = static_cast<float>(color_slope);
     const bool protects_colors =
         get_int("protect_neutral_chroma", yuv ? 1 : 0) != 0;
@@ -1018,10 +1031,17 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         spec.edges = !protects ? 0 : edge_slope > 0.0 ? 2 : 1;
         spec.edge_scale =
             edge_slope > 0.0 ? 1.0f / static_cast<float>(edge_slope) : 0.0f;
-        if (d->own_limits) {
+        if (edges.size() > 1) {
+            // 0 and 1 are flags. As values they would be the same limit as the flag or
+            // make no sense, but for a chroma of floats, see the notes.
             const size_t at = std::min<size_t>(2 * p, edges.size() - 2);
-            plane.limits = { static_cast<float>(edges[at]),
-                             static_cast<float>(edges[at + 1]) };
+            for (size_t side = 0; side < 2; ++side) {
+                const double v = edges[at + side];
+                plane.limits[side] = static_cast<float>(v);
+                plane.limit_kinds[side] = v == 0.0   ? kLimitFull
+                                          : v == 1.0 ? kLimitRange
+                                                     : kLimitOwn;
+            }
         }
 
         if (type == kPoisson && add_noise) {
