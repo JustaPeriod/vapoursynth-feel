@@ -440,8 +440,8 @@ def pages() -> dict[Path, str]:
     hover = "Hover over a name for its settings."
     in_ram = (
         "ArtCNN's references take their frames from RAM and return them there, so vsfeel does the "
-        "same in these rows. TensorRT computes in half floats and is fastest with f16 clips. "
-        "MIGraphX takes f32 clips only."
+        "same in these rows. TensorRT computes in half floats and is fastest with f16 clips, "
+        "so its setting was chosen with them. MIGraphX takes f32 clips only."
     )
     on_cpu = "vs-jetpack and references marked * run on the CPU, except `based_aa`'s NNEDI3"
     page = ["---\nhide:\n  - toc\n---\n\n# Performance\n"]  # the tables need the width

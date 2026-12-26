@@ -51,7 +51,18 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
     | RTX 4090 (595.99.02) | 240 | **294** | 286 |
     | RTX 5070 (595.91.07) | 101 | 131 | **139** |
 
-- **Driver 595 has two oddities**: `R8F64` runs at 2.3 fps on an RTX 3060 with 595.91.07, against 3.4 with 580.126.09 and 3.5 with 620.73.04, on other machines of the same card. And on the 5090 and 5070 it is 74 dB from ONNX Runtime with 595, 88 dB with every other driver and card tried. Neither has a workaround.
+- **Driver 595 has two oddities**. The normal path is slow in `R8F64`, except on the RTX 5070 Ti (each value from another machine):
+
+    | Card | 580 | 595 | 615 | 620 |
+    |---|---|---|---|---|
+    | RTX 5090 | | 24.4 | | 27.8, 29.4 |
+    | RTX 5070 Ti | | 13.6 | 13.1 | 13.5, 13.6 |
+    | RTX 5070 | | 8.1, 8.3 | 9.7 | |
+    | RTX 4090 | | 15.3 | 19.1 | 20.2 |
+    | RTX 4070 | | 5.5, 5.7 | | 7.5 |
+    | RTX 3060 | 3.4 | 2.3 | | 3.4, 3.5 |
+
+  And on the 5090 and 5070 it is 74 dB from ONNX Runtime with 595, 88 dB with every other driver and card tried. Neither has a workaround.
 - **Explicit FP16 rounding**: `ENTRY_FIRST` (`F >= 32`) writes `f16vec4` directly so SPIR-V uses round-to-nearest-even, and `C4F32`/`R8F64` fold outer Winograd rows first, raising `R8F64` plain accuracy from 73.7–76.6 dB to 85.0–90.9 dB against CPU ORT FP32.
 - **Against TensorRT at its best** (TensorRT 11.5.0.63, TensorRT-RTX 1.8.2.18, vs-jetpack 3.0.0 with `fp16=True`, 1080p, half-float clips, 16 requests, both orders, 2026-12-26). fps, ours / our cooperative matrix path / TensorRT / TensorRT-RTX, with the fewest streams within 2% of the fastest in brackets. From RAM to RAM:
 
@@ -80,8 +91,17 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
   | RTX 5070 Ti Laptop, 140 W (615.78.08) | 328 / 728 / 462 (2) / 331 (1) | 135 / 250 / 214 (1) / 177 (1) | 7.8 / 19.3 / 13.3 (1) / 19.3 (1) |
 
   TensorRT-RTX refuses Turing, and our matrix path is off there, see below.
+- **Against MIGraphX** (vapoursynth-mlrt-migx 17.1, 1080p, 32-bit float clips, the only ones it takes, from RAM to RAM, 16 requests, 2026-12-26). fps, ours / MIGraphX as two filters that take turns:
+
+  | Card | `C4F16` | `C4F32` | `R8F64` |
+  |---|---|---|---|
+  | RX 7900 XTX | 487 / 184 | 244 / 157 | 19.3 / 17.4 |
+  | Radeon 8060S | 283 / 137 | 96 / 62 | 6.0 / 5.2 |
+
+  One filter with two streams gives some wrong frames. The 8060S shares its memory with the CPU, so other programs disturb it: `C4F32` scattered by 7% on our side and 21% on MIGraphX's. On a quieter machine, runs of 20 s gave 286 / 139, 95 / 63 and 6.6 / 5.1.
 - **Where TensorRT loses time**: with one stream the card idles during the copies. On the 5070 Ti laptop an inference takes 1.99 ms for `C4F16`, 4.42 for `C4F32` and 74.4 for `R8F64`, the upload 0.29 and the download 1.16. More streams, or frames that stay on the GPU, overlap them.
-- **Clip format**: TensorRT works in half floats, and vs-jetpack converts other clips on the CPU. On the 5070 Ti `C4F16` drops from 792 to 364 fps with 32-bit float clips, ours from 514 to 511. Compare with half-float clips.
+- **Rented hosts differ**: `C4F16` ran at 576 and 795 fps in TensorRT on two RTX 5070 Ti hosts, ours at 520 and 477. For the Performance page, a host counts only if neither TensorRT nor vsfeel is more than 5% below the best earlier round with that card. If the third host doesn't meet it either, the best of the three counts: that's so for the RTX 5070 Ti (ours 7% low), the RTX 4070 (TensorRT 8.5% low in `C4F32`) and the RTX 5070 (TensorRT 5.4% low in `C4F16`).
+- **Clip format**: TensorRT works in half floats, and vs-jetpack converts other clips on the CPU. On the 5070 Ti `C4F16` drops from 792 to 364 fps with 32-bit float clips, ours from 514 to 511. Compare with half-float clips. The page chooses TensorRT's setting with them for f32, too. On the RTX 5090, 5070, 4070 and 3060 hosts of the page it was also the best one with f32 clips, in all 12 cases. On hosts with a slow or busy CPU, which don't count, it was up to 15% behind.
 - **Cooperative matrix path** (`VSFEEL_ARTCNN_COOPMAT=1`): uses `VK_KHR_cooperative_matrix` 16x16x16 FP16 Winograd and 16x8x16 FP32 tail. Stays opt-in because stock VapourSynth Vulkan does not yet enable the device extension.
 - **Turing never takes the matrix path**, not even with the switch: `C4F32` and `R8F64` came out wrong on an RTX 2080 Ti. It's a bug in NVIDIA's compiler for that generation, confirmed by one of its engineers in ggml-org/llama.cpp#19075; llama.cpp turned its path off there, too (#19290).
 
