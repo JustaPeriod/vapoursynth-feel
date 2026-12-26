@@ -1,6 +1,6 @@
 # AddNoise
 
-Vulkan version of [vs-noise](https://github.com/wwww-wwww/vs-noise) by w, a fork of [VapourSynth-AddNoise](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-AddNoise) by HolyWu. Original Avisynth version by Tom Barry.
+Vulkan version of [vs-noise](https://github.com/wwww-wwww/vs-noise) by w, a fork of [VapourSynth-AddGrain](https://github.com/HomeOfVapourSynthEvolution/VapourSynth-AddGrain) by HolyWu. Original Avisynth version by Tom Barry.
 
 Adds random noise to a clip, like the grain of film or of a camera sensor. A little of it hides [banding](https://en.wikipedia.org/wiki/Colour_banding). [Grainer](grainer.md) uses the same noise and can also make it coarser, blend it over time, and keep it out of dark, bright, or neutral areas.
 

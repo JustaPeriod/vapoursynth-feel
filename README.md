@@ -24,6 +24,7 @@ Hover over a name for its settings. See the [Performance page](https://docs.thef
 
 | Filter | Reference | u16 | f32 |
 |---|---|---:|---:|
+| [AddNoise](https://docs.thefeeltra.in/filters/addnoise/ "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise 1.3*</span> | `47582 / 5681   (8.38x)` | `36354 / 3644   (9.98x)` |
 | [Bilateral](https://docs.thefeeltra.in/filters/bilateral/ "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | ` 6648 / 3960   (1.68x)` | ` 6715 / 3927   (1.71x)` |
 | [BM3D](https://docs.thefeeltra.in/filters/bm3d/ "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | ` 1862 / ---    (0.00x)` | ` 1844 / 1469   (1.25x)` |
 | [Compensate](https://docs.thefeeltra.in/filters/compensate/ "core.vsfeel.Compensate(clip, sup := core.vsfeel.Super(clip, blksize=16, overlap=8), core.vsfeel.AnalyseMany(sup, radius=1))") | <span title="core.std.Interleave([core.mvu.Compensate(clip, sup := core.mvu.Super(clip, blksize=16, overlap=8), core.mvu.Analyse(sup, delta=-1)), clip, core.mvu.Compensate(clip, sup, core.mvu.Analyse(sup, delta=1))])">mvu 11*</span> | ` 2250 / 928    (2.42x)` | ` 1891 / 495    (3.82x)` |
