@@ -35,6 +35,7 @@ nav = [
         { "feel_aa" = "functions/feel_aa.md" },
     ] },
     { "Debanding" = [
+        { "AddNoise" = "filters/addnoise.md" },
         { "Deband" = "filters/deband.md" },
         { "DebandDetailMask" = "filters/debanddetailmask.md" },
         { "Grainer" = "filters/grainer.md" },

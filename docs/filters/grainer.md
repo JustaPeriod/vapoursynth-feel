@@ -75,6 +75,8 @@ core.vsfeel.Grainer(
 
 Also accepts 8- to 15-bit integer clips. If the clip is on the CPU, `gauss` can be faster on CPU because of transfer overhead; the other grain types are normally faster on the GPU.
 
+To add only the noise of vs-noise, without these options, use [AddNoise](addnoise.md).
+
 ## Examples
 
 ```python
