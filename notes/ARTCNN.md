@@ -67,6 +67,7 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
 
   The laptop's RTX 5070 Ti (615.78.08, 140 W, RAM to RAM, 4 requests): 326 / 235 / 411 / 201, 134 / 157 / 221 / 137, 7.8 / 13.0 / 13.4 / 18.4, and our cooperative matrix path 428, 245, 19.3. TensorRT-RTX refuses Turing. `R8F64` is where TensorRT leads everywhere. It uses the tensor cores, and on the laptop our path that does so too is ahead of it.
 - **Cooperative matrix path** (`VSFEEL_ARTCNN_COOPMAT=1`): uses `VK_KHR_cooperative_matrix` 16x16x16 FP16 Winograd and 16x8x16 FP32 tail. Stays opt-in because stock VapourSynth Vulkan does not yet enable the device extension.
+- **Turing never takes the matrix path**, not even with the switch: `C4F32` and `R8F64` came out wrong on an RTX 2080 Ti. It's a bug in NVIDIA's compiler for that generation, confirmed by one of its engineers in ggml-org/llama.cpp#19075; llama.cpp turned its path off there, too (#19290).
 
 ## Historical
 
@@ -93,7 +94,7 @@ All fps comparisons below are 1080p `GRAYS` `requests=4`, `threads=4` screens.
 
 ## Debug env vars
 
-- `VSFEEL_ARTCNN_COOPMAT=0|1`: force cooperative-matrix path off or on (default `0`; falls back to plain if the device lacks the extension).
+- `VSFEEL_ARTCNN_COOPMAT`: `=1` turns the cooperative-matrix path on, `=0` off (the default; falls back to plain on Turing and if the device lacks the extension).
 - `VSFEEL_ARTCNN_SEC_CB=0|1`: override pre-recorded Winograd secondary command buffers (default on NVIDIA, off on AMD).
 - `VSFEEL_ARTCNN_STRIP_H=<rows>`: override strip height in input rows (`0` disables stripping).
 - `VSFEEL_ARTCNN_TILES=1|2|4`: override plain FP16 Winograd tiles per lane (`4` applies to `F=32` only; default from device tuning).
