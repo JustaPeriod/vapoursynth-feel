@@ -59,6 +59,10 @@ of the super and vector frames, which the search shares.
 - **With several directions Compensate returns a group of frames,** in the order of time with the
   clip's own in the middle: what `MVTools.compensate` builds with `std.Interleave`, frame rate and
   durations included, so `std.SelectEvery` brings the clip's back. One dispatch makes one frame.
+- **`interleave=0` is `std.SelectEvery` on a group without the clip's frame,** a node for each
+  direction, in the order of the vectors. As one submission makes one frame, a clip nobody uses
+  is not computed. The inner node's cache is off: several consumers switch it on, but
+  they never share a frame.
 - **u16 sums are exact in floats** (at most 65535 * 256 + 128). f32 adds in MVUtensils'
   order with `precise` and without `fma`, which RADV would split anyway.
 - **f16 is stored through `float16_t`**: `packHalf2x16` truncates on RADV and moved 47% of

@@ -53,5 +53,5 @@ For Super, Analyse, AnalyseMany, Recalculate, Degrain, and Compensate together:
 - Only `pel` 1 and 2, `search` 1 to 3, and `trymany=0` are supported.
 - With `search=1`, `pelsearch` goes up to 4 only (in Recalculate, `searchparam`), because larger ranges would take seconds per frame in noisy video.
 - `pelclip` and `prefix` do not exist. Degrain needs its [`super`](degrain.md) clip only for some settings, and `center` replaces `centersuper`.
-- [Compensate](compensate.md) takes the vectors of several directions at once and then returns a group of frames for every frame.
+- [Compensate](compensate.md) takes the vectors of several directions at once and then returns a group of frames for every frame, or with `interleave=0` a clip for each direction.
 - There is no `Flow`, `FlowInter`, `FlowFPS`, `FlowBlur`, `SCDetection`, `SADMask`, `OcclusionMask`, `VectorLengthMask`, or Depan filter. Motion vectors do not work across the two plugins.
