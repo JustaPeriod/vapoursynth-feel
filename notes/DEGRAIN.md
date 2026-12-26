@@ -1,8 +1,8 @@
 # Degrain — notes
 
 **Shipped.** `core.vsfeel.Degrain` averages every block with its motion compensated
-neighbours, `core.vsfeel.Super` prepares the search clip, and `vsfeel.feel_degrain` runs
-the whole of vs-jetpack's `mc_degrain`. Integers of 8 to 16 bits are bit-exact against
+neighbours, `core.vsfeel.Compensate` returns those neighbours, `core.vsfeel.Super` prepares
+the search clip, and `vsfeel.feel_degrain` runs the whole of vs-jetpack's `mc_degrain`. Integers of 8 to 16 bits are bit-exact against
 MVUtensils 11, for u16 the whole chain included; f32 is exact against its build without
 fused multiply-adds; f16 is the rounded f32 output. Blocks from 4 to 128 with overlaps
 from 0 to half, `pel` 1 and 2, every `sharp` and `rfilter`; anything else is refused.
@@ -52,6 +52,13 @@ of the super and vector frames, which the search shares.
   `2^k / sum` decides that. Checked against doubles for every sum without `weights` and
   for 250 million random ones.
 - **COUNT decides scene changes on the GPU**, so nothing waits for the vectors.
+- **Compensate is a mode of `degrain.cpp` and a variant of `ENTRY_GENERAL`,** in which a block
+  comes whole from one super frame: the other frame's below `thsad`, else its own frame's.
+  `time` cuts the scaled vector toward zero, as a C division does. The general kernel is fast
+  enough for it, and the other shaders keep their code byte for byte.
+- **With several directions Compensate returns a group of frames,** in the order of time with the
+  clip's own in the middle: what `MVTools.compensate` builds with `std.Interleave`, frame rate and
+  durations included, so `std.SelectEvery` brings the clip's back. One dispatch makes one frame.
 - **u16 sums are exact in floats** (at most 65535 * 256 + 128). f32 adds in MVUtensils'
   order with `precise` and without `fma`, which RADV would split anyway.
 - **f16 is stored through `float16_t`**: `packHalf2x16` truncates on RADV and moved 47% of
@@ -69,8 +76,8 @@ samples, in a few cells per frame, come from another vector of nearly the same S
 
 ### Tests
 
-`tests/test_degrain.py` feeds MVUtensils' own vectors through `tests/mv_reference.py`;
-`tests/test_feel_degrain.py` compares the chain with `mc_degrain`.
+`tests/test_degrain.py` feeds MVUtensils' own vectors through `tests/mv_reference.py`, to
+Compensate as well; `tests/test_feel_degrain.py` compares the chain with `mc_degrain`.
 
 ## Performance
 

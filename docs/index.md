@@ -13,7 +13,7 @@ pip install vapoursynth-feel[jetpack] --extra-index-url https://jaded-encoding-t
 ## Filters
 
 - **Denoising:** [BM3D](filters/bm3d.md), [DFTTest](filters/dfttest.md), [NLMeans](filters/nlmeans.md), [WNNM](filters/wnnm.md)
-- **MVUtensils:** [feel_degrain](functions/feel_degrain.md), [Super](filters/super.md), [Analyse](filters/analyse.md), [AnalyseMany](filters/analysemany.md), [Recalculate](filters/recalculate.md), [Degrain](filters/degrain.md)
+- **MVUtensils:** [feel_degrain](functions/feel_degrain.md), [Super](filters/super.md), [Analyse](filters/analyse.md), [AnalyseMany](filters/analysemany.md), [Recalculate](filters/recalculate.md), [Degrain](filters/degrain.md), [Compensate](filters/compensate.md)
 - **Interpolation:** [EEDI3](filters/eedi3.md), [NNEDI3](filters/nnedi3.md)
 - **Antialiasing:** [BasedAA](filters/basedaa.md), [EEDI3AA](filters/eedi3aa.md), [feel_aa](functions/feel_aa.md)
 - **Debanding:** [Deband](filters/deband.md), [DebandDetailMask](filters/debanddetailmask.md), [Grainer](filters/grainer.md)

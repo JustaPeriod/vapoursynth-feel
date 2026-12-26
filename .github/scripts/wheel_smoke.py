@@ -24,6 +24,7 @@ EXPECTED = {
     "BM3D",
     "BM3Dv2",
     "Box",
+    "Compensate",
     "ContraSharp",
     "DCTFilter",
     "Deband",

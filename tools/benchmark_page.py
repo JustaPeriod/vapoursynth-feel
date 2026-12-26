@@ -73,6 +73,7 @@ CLIP_SHA256 = "b402bc5f79c3d09f9b8bd058d27280b0b1eb5527987156e07983739ac7b60ef5"
 FILTERS = {
     "bilateral": "vszip",
     "bm3d": "vszip",
+    "compensate": "mvu",
     "dctfilter": "dctf",
     "deband": "vszip",
     "deblock": "deblock",
@@ -85,20 +86,23 @@ FILTERS = {
     "repair": "zsmooth",
     "wnnm": "nss_vk",
 }
-ON_CPU = ("hysteresis", "zsmooth")
+ON_CPU = ("hysteresis", "mvu", "zsmooth")
 NOT_TAKEN = {  # formats that the reference of a filter doesn't support
     "bm3d": ("u16", "f16"),
+    "compensate": ("f16",),
     "dfttest": ("f16",),
     "hysteresis": ("f16",),
     "wnnm": ("u16", "f16"),
 }
 PACKAGES = {  # else vapoursynth-<name>
     "dctf": "vapoursynth-dctfilter",
+    "mvu": "vapoursynth-mvutensils",
     "nss_vk": "vapoursynth-nssfactory",
     "vs-jetpack": "vsjetpack",
 }
 ARGS = {"bilateral": "fast=1"}  # the counterpart of vszip's, see _bilateral_build
-REQUESTS = {"repair": 8}  # frames in flight, else 16: zsmooth gets slower with more
+# Frames in flight, else 16: zsmooth gets slower with more, and MVUtensils faster.
+REQUESTS = {"compensate": 24, "repair": 8}
 # Arguments the calls pass that are the defaults anyway, so the hover text leaves them out.
 DEFAULTS = {
     "bilateral": "sigma_spatial=3.0, sigma_color=0.02",

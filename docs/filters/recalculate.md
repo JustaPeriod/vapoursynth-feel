@@ -25,7 +25,7 @@ core.vsfeel.Recalculate(
 ## Parameters
 
 - ### `super`
-    (clip): Prepared clip from [Super](super.md). If it does not fit the new blocks, make one with the same `blksize` and `overlap`.
+    (clip): Prepared clip from [Super](super.md). You can reuse the one the vectors were made with. If it is too small for the new blocks, the error message tells you to make a new one.
 - ### `vectors`
     (clip): Motion vectors from [AnalyseMany](analysemany.md) or [Analyse](analyse.md).
 - ### `thsad`

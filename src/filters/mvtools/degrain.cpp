@@ -7,10 +7,12 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <numbers>
+#include <numeric>
 #include <string>
 #include <utility>
 #include <variant>
@@ -31,6 +33,9 @@ using namespace std::string_literals;
 //
 // degrain.comp describes the passes. The host decides which references exist
 // and tabulates everything MVUtensils computes in double precision.
+//
+// Compensate runs the same code: always with the general kernel, on one direction
+// for each frame, and without weights.
 
 struct DegrainSpec {
     int32_t nbx, nby, records, dirs, sets;
@@ -45,12 +50,20 @@ struct DegrainSpec {
     // The general kernel's.
     int32_t overlap_x, overlap_y, pel_shift;
     int32_t offset, pitch, rows, padded_w, pad_x, pad_y; // MvPlane of level 0
+    // Compensate's.
+    uint32_t thsad;
+    int32_t time;
 };
 
 // Words of HeadBuf before the addresses, see degrain.comp.
 constexpr int kAddress = kMvMaxDirections;
 
+// What an output frame shows, if not one direction.
+enum : int { kAverage = -1, kClip = -2 };
+
 struct DegrainData {
+    const char * name {}; // "Degrain" or "Compensate"
+    bool compensate {};
     VSNode * node {};
     VSNode * vectors {};
     VSNode * centre {}; // the clip itself, unless given
@@ -58,6 +71,10 @@ struct DegrainData {
         super {}; // only for the general kernel, which takes references from it
     MvSuperGeometry super_geometry;
     const VSVideoInfo * vi {};
+    VSVideoInfo out_vi {};
+    // The frames made from each one of the clip: kAverage, or the directions in the
+    // order of time, with kClip in the middle if there are several.
+    std::vector<int> shows { kAverage };
     // Of frame 0, which every other frame must match, up to the radius.
     MvVectors first;
 
@@ -160,17 +177,45 @@ static bool frame_exists(const DegrainData * d, int n) {
     return n >= 0 && n < d->vi->numFrames;
 }
 
-static const VSFrame * degrain_gpu_frame(const DegrainData * d, int n,
+// Whether the output needs direction i of frame n.
+static bool uses(const DegrainData * d, int show, int i, int n) {
+    return (show == kAverage || show == i) &&
+           frame_exists(d, n + d->first.direction[i].delta);
+}
+
+// Several frames in place of one share its duration, as after std.Interleave.
+static VSFrame * share_duration(const DegrainData * d, VSFrame * frame,
+                                const VSAPI * vsapi) {
+    if (d->shows.size() == 1) {
+        return frame;
+    }
+    VSMap * props = vsapi->getFramePropertiesRW(frame);
+    int no_num = 0;
+    int no_den = 0;
+    int64_t num = vsapi->mapGetInt(props, "_DurationNum", 0, &no_num);
+    int64_t den = vsapi->mapGetInt(props, "_DurationDen", 0, &no_den);
+    if (!no_num && !no_den) {
+        vsh::muldivRational(&num, &den, 1,
+                            static_cast<int64_t>(d->shows.size()));
+        vsapi->mapSetInt(props, "_DurationNum", num, maReplace);
+        vsapi->mapSetInt(props, "_DurationDen", den, maReplace);
+    }
+    return frame;
+}
+
+static const VSFrame * degrain_gpu_frame(const DegrainData * d, int n, int show,
                                          VSFrameContext * frameCtx,
                                          VSCore * core, const VSAPI * vsapi) {
 
     const int planes = d->vi->format.numPlanes;
     const int dirs = static_cast<int>(d->first.direction.size());
-    // The references by direction, then the centre, the vectors, the clip.
-    std::vector<const VSFrame *> frames(static_cast<size_t>(dirs) + 3);
+    // The references by direction, then the centre, the vectors, the clip, and for
+    // Compensate the centre's super frame.
+    std::vector<const VSFrame *> frames(static_cast<size_t>(dirs) + 4);
     const VSFrame *& centre = frames[dirs];
     const VSFrame *& vectors = frames[dirs + 1];
     const VSFrame *& src = frames[dirs + 2];
+    const VSFrame *& own = frames[dirs + 3];
     VSFrame * dst = nullptr;
     VSGPUExecContext * ctx = nullptr;
     const auto done = [&](const VSFrame * result) {
@@ -183,13 +228,27 @@ static const VSFrame * degrain_gpu_frame(const DegrainData * d, int n,
         if (ctx) {
             d->gpu->api->gpuExecAbandon(ctx);
         }
-        vsfeel_trace_error("Degrain", n, message, d->gpu.get());
-        vsapi->setFilterError(("Degrain: " + message).c_str(), frameCtx);
+        vsfeel_trace_error(d->name, n, message, d->gpu.get());
+        vsapi->setFilterError((d->name + ": "s + message).c_str(), frameCtx);
         vsapi->freeFrame(dst);
         return done(nullptr);
     };
 
+    const auto fetch_super = [&](int from) {
+        const VSFrame * frame = vsapi->getFrameFilter(from, d->super, frameCtx);
+        MvSuperGeometry g;
+        if (frame &&
+            (!mv_import(frame, g, vsapi) || !(g == d->super_geometry))) {
+            vsapi->freeFrame(frame);
+            frame = nullptr;
+        }
+        return frame;
+    };
+
     src = vsapi->getFrameFilter(n, d->node, frameCtx);
+    if (src && show == kClip) {
+        return done(share_duration(d, vsapi->copyFrame(src, core), vsapi));
+    }
     vectors = vsapi->getFrameFilter(n, d->vectors, frameCtx);
     centre = vsapi->getFrameFilter(n, d->centre, frameCtx);
     if (!src || !vectors || !centre) {
@@ -200,24 +259,32 @@ static const VSFrame * degrain_gpu_frame(const DegrainData * d, int n,
         return fail("a vector frame was made with other arguments than the "
                     "clip's first one.");
     }
+    constexpr const char * other_super =
+        "a super frame was made with other arguments than the clip's first one.";
     for (int i = 0; i < dirs; ++i) {
         if (mv.direction[i].delta != d->first.direction[i].delta) {
             return fail("a vector frame has other directions than the clip's "
                         "first one.");
         }
-        const int from = n + mv.direction[i].delta;
-        if (mv.direction[i].valid && frame_exists(d, from)) {
-            frames[i] = vsapi->getFrameFilter(
-                from, d->super ? d->super : d->node, frameCtx);
+        if (mv.direction[i].valid && uses(d, show, i, n)) {
+            const int from = n + mv.direction[i].delta;
+            frames[i] = d->super
+                            ? fetch_super(from)
+                            : vsapi->getFrameFilter(from, d->node, frameCtx);
             if (!frames[i]) {
-                return fail("a reference frame could not be fetched");
+                return fail(d->super
+                                ? other_super
+                                : "a reference frame could not be fetched");
             }
-            MvSuperGeometry g;
-            if (d->super && (!mv_import(frames[i], g, vsapi) ||
-                             !(g == d->super_geometry))) {
-                return fail("a super frame was made with other arguments than "
-                            "the clip's first one.");
-            }
+        }
+    }
+    if (d->compensate) {
+        if (!frames[show]) {
+            return done(share_duration(d, vsapi->copyFrame(src, core), vsapi));
+        }
+        own = fetch_super(n);
+        if (!own) {
+            return fail(other_super);
         }
     }
 
@@ -233,6 +300,7 @@ static const VSFrame * degrain_gpu_frame(const DegrainData * d, int n,
     if (!dst) {
         return fail("failed to allocate the output frame");
     }
+    share_duration(d, dst, vsapi);
 
     vsfeel_trace_frame_begin();
     vsfeel_trace_mark("acquire");
@@ -242,7 +310,7 @@ static const VSFrame * degrain_gpu_frame(const DegrainData * d, int n,
         return fail("could not acquire a recording context: "s + errbuf);
     }
 
-    std::array<uint32_t, kAddress + 2 * 3 * (kMvMaxDirections + 2)> head {};
+    std::array<uint32_t, kAddress + 2 * 3 * (kMvMaxDirections + 3)> head {};
     std::string missing;
     const auto put = [&](const VSFrame * frame, int row, int p) {
         VSVulkanPlaneInfo info {};
@@ -269,13 +337,16 @@ static const VSFrame * degrain_gpu_frame(const DegrainData * d, int n,
             put(dst, dirs + 1, p);
         }
     }
+    if (own) {
+        put(own, dirs + 2, 0);
+    }
     VSVulkanPlaneInfo vp {};
     if (!missing.empty() || d->gpu->api->getGPUPlane(vectors, 0, &vp)) {
         return fail("a frame is not GPU resident");
     }
 
     const VkDeviceSize head_bytes =
-        4 * (kAddress + 2 * 3 * (static_cast<VkDeviceSize>(dirs) + 2));
+        4 * (kAddress + 2 * 3 * (static_cast<VkDeviceSize>(dirs) + 3));
     GpuBuffer head_buffer {};
     GpuBuffer weights {};
     if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, head_bytes, head_buffer,
@@ -283,9 +354,12 @@ static const VSFrame * degrain_gpu_frame(const DegrainData * d, int n,
         !e.empty()) {
         return fail("scratch buffer: " + e);
     }
-    if (auto e = gpu_frame_buffer(*d->gpu, core, ctx, d->weight_bytes, weights);
-        !e.empty()) {
-        return fail("scratch buffer: " + e);
+    if (d->weight_bytes > 0) {
+        if (auto e =
+                gpu_frame_buffer(*d->gpu, core, ctx, d->weight_bytes, weights);
+            !e.empty()) {
+            return fail("scratch buffer: " + e);
+        }
     }
 
     vsfeel_trace_mark("record");
@@ -293,10 +367,18 @@ static const VSFrame * degrain_gpu_frame(const DegrainData * d, int n,
     d->gpu->vk->vkCmdUpdateBuffer(cmd, head_buffer.buffer, 0, head_bytes,
                                   head.data());
     gpu_queue_barrier(*d->gpu, cmd);
-    const VkBuffer buffers[6] { vp.buffer,          head_buffer.buffer,
-                                weights.buffer,     d->table.buffer,
-                                head_buffer.buffer, d->table.buffer };
+    const VkBuffer buffers[6] { vp.buffer,
+                                head_buffer.buffer,
+                                d->compensate ? head_buffer.buffer
+                                              : weights.buffer,
+                                d->table.buffer,
+                                head_buffer.buffer,
+                                d->table.buffer };
     gpu_push_buffers(*d->gpu, cmd, d->pipeline_layout, buffers, 6);
+    if (d->compensate) {
+        gpu_push_constants(*d->gpu, cmd, d->pipeline_layout, &show,
+                           sizeof(show));
+    }
     const auto dispatch = [&](VkPipeline pipeline, uint32_t x, uint32_t y) {
         d->gpu->vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                       pipeline);
@@ -309,8 +391,10 @@ static const VSFrame * degrain_gpu_frame(const DegrainData * d, int n,
         std::min(groups, d->gpu->limits.maxComputeWorkGroupCount[0]);
     dispatch(d->count, row, (groups + row - 1) / row);
     gpu_barrier(*d->gpu, cmd);
-    dispatch(d->weigh, (nbx + 7) / 8, (nby + 7) / 8);
-    gpu_barrier(*d->gpu, cmd);
+    if (d->weigh) {
+        dispatch(d->weigh, (nbx + 7) / 8, (nby + 7) / 8);
+        gpu_barrier(*d->gpu, cmd);
+    }
     for (int c = 0; c < 2; ++c) {
         if (d->render[c]) {
             dispatch(d->render[c], d->grid[c][0], d->grid[c][1]);
@@ -349,23 +433,33 @@ static const VSFrame * VS_CC DegrainGetFrame(int n, int activationReason,
                                              const VSAPI * vsapi) {
 
     const DegrainData * d = static_cast<const DegrainData *>(instanceData);
+    const int group = static_cast<int>(d->shows.size());
+    const int show = d->shows[n % group];
+    n /= group;
 
     if (activationReason == arInitial) {
-        vsapi->requestFrameFilter(n, d->vectors, frameCtx);
         vsapi->requestFrameFilter(n, d->node, frameCtx);
+        if (show == kClip) {
+            return nullptr;
+        }
+        vsapi->requestFrameFilter(n, d->vectors, frameCtx);
         vsapi->requestFrameFilter(n, d->centre, frameCtx);
-        for (const MvDirection & dir : d->first.direction) {
-            if (frame_exists(d, n + dir.delta)) {
-                vsapi->requestFrameFilter(
-                    n + dir.delta, d->super ? d->super : d->node, frameCtx);
+        for (size_t i = 0; i < d->first.direction.size(); ++i) {
+            if (uses(d, show, static_cast<int>(i), n)) {
+                vsapi->requestFrameFilter(n + d->first.direction[i].delta,
+                                          d->super ? d->super : d->node,
+                                          frameCtx);
             }
+        }
+        if (d->compensate) {
+            vsapi->requestFrameFilter(n, d->super, frameCtx);
         }
         return nullptr;
     }
     if (activationReason != arAllFramesReady) {
         return nullptr;
     }
-    return degrain_gpu_frame(d, n, frameCtx, core, vsapi);
+    return degrain_gpu_frame(d, n, show, frameCtx, core, vsapi);
 }
 
 // ---------------------------------------------------------------------------
@@ -417,11 +511,12 @@ static std::string open_super(DegrainData * d, const VSAPI * vsapi) {
     return {};
 }
 
-static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
-                                [[maybe_unused]] void * userData, VSCore * core,
-                                const VSAPI * vsapi) {
+static void VS_CC DegrainCreate(const VSMap * in, VSMap * out, void * userData,
+                                VSCore * core, const VSAPI * vsapi) {
 
     auto d { std::make_unique<DegrainData>() };
+    d->name = static_cast<const char *>(userData);
+    d->compensate = d->name == "Compensate"s;
     int error = 0;
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vectors = vsapi->mapGetNode(in, "vectors", 0, nullptr);
@@ -433,8 +528,8 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
     d->vi = vsapi->getVideoInfo(d->node);
 
     auto set_error = [&](const std::string & error_message) {
-        vsfeel_trace_error("Degrain", -1, error_message, d->gpu.get());
-        vsapi->mapSetError(out, ("Degrain: " + error_message).c_str());
+        vsfeel_trace_error(d->name, -1, error_message, d->gpu.get());
+        vsapi->mapSetError(out, (d->name + ": "s + error_message).c_str());
         vsapi->freeNode(d->node);
         vsapi->freeNode(d->vectors);
         vsapi->freeNode(d->centre);
@@ -480,7 +575,8 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
         vsapi->freeFrame(frame);
         if (!ours) {
             return set_error("\"vectors\" must come from vsfeel.AnalyseMany or "
-                             "vsfeel.Recalculate.");
+                             "vsfeel.Recalculate"s +
+                             (d->compensate ? ", or vsfeel.Analyse." : "."));
         }
     }
     const MvVectorGeometry & g = d->first.geometry;
@@ -489,8 +585,8 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
     if (error) {
         radius = g.directions / 2;
     }
-    const int dirs = 2 * radius;
-    if (radius < 1 || dirs > g.directions) {
+    const int dirs = d->compensate ? g.directions : 2 * radius;
+    if (!d->compensate && (radius < 1 || dirs > g.directions)) {
         return set_error("\"radius\" must be from 1 to " +
                          std::to_string(g.directions / 2) +
                          ", the radius of \"vectors\".");
@@ -521,7 +617,7 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
     }
     // The fast kernels make the half pixels themselves, with sharp 2, and need cells of
     // half a block. With less padding MVUtensils' own rules for its outermost rows show.
-    if ((d->super ? d->super_geometry.sharp : g.sharp) == 2 &&
+    if (!d->compensate && (d->super ? d->super_geometry.sharp : g.sharp) == 2 &&
         g.overlap_x * 2 == g.blk_x && g.overlap_y * 2 == g.blk_y &&
         std::min(g.blk_x, g.blk_y) >= 8 &&
         (g.pel == 1 || (g.pad_x >> fmt.subSamplingW >= 5 &&
@@ -539,7 +635,7 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
             ", pel=" + std::to_string(g.pel) +
             ", sharp=" + std::to_string(g.sharp) + ", onelevel=1).");
     }
-    for (int i = 0; i < dirs; ++i) {
+    for (int i = 0; i < dirs && !d->compensate; ++i) {
         const int delta = d->first.direction[i].delta;
         const int before = i < 2 ? 0 : d->first.direction[i - 2].delta;
         if (delta == 0 ||
@@ -548,6 +644,26 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
             return set_error("\"vectors\" must hold pairs of opposite "
                              "directions, the nearest first.");
         }
+    }
+
+    d->out_vi = *d->vi;
+    if (d->compensate) {
+        d->shows.resize(static_cast<size_t>(dirs));
+        std::iota(d->shows.begin(), d->shows.end(), 0);
+        const auto delta = [&](int i) { return d->first.direction[i].delta; };
+        std::ranges::sort(d->shows, {}, delta);
+        if (dirs > 1) {
+            d->shows.insert(std::ranges::lower_bound(d->shows, 0, {}, delta),
+                            kClip);
+        }
+        const int group = static_cast<int>(d->shows.size());
+        if (d->vi->numFrames > INT_MAX / group) {
+            return set_error("the clip is too long: with these vectors " +
+                             std::to_string(group) +
+                             " frames come out for each one.");
+        }
+        d->out_vi.numFrames *= group;
+        vsh::muldivRational(&d->out_vi.fpsNum, &d->out_vi.fpsDen, group, 1);
     }
 
     // A value for luma and one for chroma, which defaults to luma's.
@@ -571,7 +687,8 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
                              "\" takes one value for luma and one for chroma.");
         }
     }
-    const auto thsad = pair("thsad", int64_t { 400 }, read_int);
+    const auto thsad =
+        pair("thsad", int64_t { d->compensate ? 10000 : 400 }, read_int);
     const auto thsad2 = vsapi->mapNumElements(in, "thsad2") > 0
                             ? pair("thsad2", int64_t { 400 }, read_int)
                             : thsad;
@@ -581,6 +698,11 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
         for (int far = 0; far < 2; ++far) {
             const double v =
                 static_cast<double>(far ? thsad2[c] : thsad[c]) * scale + .5;
+            if (d->compensate) {
+                scaled[c][far] =
+                    static_cast<int64_t>(std::clamp(v, 0.0, UINT32_MAX * 1.0));
+                continue;
+            }
             if (v < 0.0 || v >= INT32_MAX) {
                 return set_error(
                     "\"thsad\" and \"thsad2\" must be between 0 and " +
@@ -613,6 +735,14 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
             table[distance == 0 ? dirs : 2 * distance - (i < radius ? 2 : 1)] =
                 static_cast<uint32_t>(weight);
         }
+    }
+
+    double time = vsapi->mapGetFloat(in, "time", 0, &error);
+    if (error) {
+        time = 100.0;
+    }
+    if (!(time >= 0.0 && time <= 100.0)) {
+        return set_error("\"time\" must be a percentage from 0 to 100.");
     }
 
     int64_t thscd1 = vsapi->mapGetInt(in, "thscd1", 0, &error);
@@ -679,7 +809,7 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
     }
 
     const int sets = scaled[0] == scaled[1] ? 1 : 2;
-    for (int c = 0; c < sets; ++c) {
+    for (int c = 0; c < sets && !d->compensate; ++c) {
         for (int distance = 1; distance <= radius; ++distance) {
             add_thresholds(table, distance_threshold(scaled[c][0], scaled[c][1],
                                                      distance, radius));
@@ -694,7 +824,8 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
         d->set_layout = std::get<VkDescriptorSetLayout>(result);
     }
     {
-        const auto result = gpu_pipeline_layout(*d->gpu, d->set_layout, 0);
+        const auto result = gpu_pipeline_layout(
+            *d->gpu, d->set_layout, d->compensate ? sizeof(int32_t) : 0);
         if (std::holds_alternative<std::string>(result)) {
             return set_error(std::get<std::string>(result));
         }
@@ -714,6 +845,8 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
         .peak = is_float ? 65535 : mv_peak(bits),
         .unit = 2 / g.pel,
         .pel_shift = g.pel / 2,
+        .thsad = static_cast<uint32_t>(scaled[0][0]),
+        .time = static_cast<int32_t>(time * 256 / 100),
     };
     std::array<VkSpecializationMapEntry, sizeof(spec) / 4> entries {};
     for (uint32_t i = 0; i < entries.size(); ++i) {
@@ -730,36 +863,39 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
         d->pipelines.add(pipeline, kernel.code, kernel.size, d->pipeline_layout,
                          entries.data(), &spec,
                          static_cast<uint32_t>(entries.size()), sizeof(spec),
-                         "degrain", 0, kernel.workgroup);
+                         d->name, 0, kernel.workgroup);
     };
     const std::array<Kernel, 2> block_kernels {
         { { degrain_count_spv, degrain_count_spv_size, line },
           { degrain_weight_spv, degrain_weight_spv_size, block } }
     };
     add(block_kernels[0], d->count);
-    add(block_kernels[1], d->weigh);
+    if (!d->compensate) {
+        add(block_kernels[1], d->weigh);
+    }
 
-    // 4x4 tiles, 2x2 tiles, the general one.
-    const std::array<std::array<Kernel, 3>, 4> render_kernels {
-        std::array<Kernel, 3> {
+    // 4x4 tiles, 2x2 tiles, the general one, Compensate's.
+    const std::array<std::array<Kernel, 4>, 4> render_kernels {
+        std::array<Kernel, 4> {
             { { degrain_u16_4x4_spv, degrain_u16_4x4_spv_size, block },
               { degrain_u16_2x2_spv, degrain_u16_2x2_spv_size, block },
-              { degrain_u16_general_spv, degrain_u16_general_spv_size,
-                block } } },
-        std::array<Kernel, 3> {
+              { degrain_u16_general_spv, degrain_u16_general_spv_size, block },
+              { compensate_u16_spv, compensate_u16_spv_size, block } } },
+        std::array<Kernel, 4> {
             { { degrain_f16_4x4_spv, degrain_f16_4x4_spv_size, block },
               { degrain_f16_2x2_spv, degrain_f16_2x2_spv_size, block },
-              { degrain_f16_general_spv, degrain_f16_general_spv_size,
-                block } } },
-        std::array<Kernel, 3> {
+              { degrain_f16_general_spv, degrain_f16_general_spv_size, block },
+              { compensate_f16_spv, compensate_f16_spv_size, block } } },
+        std::array<Kernel, 4> {
             { { degrain_f32_4x4_spv, degrain_f32_4x4_spv_size, block },
               { degrain_f32_2x2_spv, degrain_f32_2x2_spv_size, block },
-              { degrain_f32_general_spv, degrain_f32_general_spv_size,
-                block } } },
-        std::array<Kernel, 3> {
+              { degrain_f32_general_spv, degrain_f32_general_spv_size, block },
+              { compensate_f32_spv, compensate_f32_spv_size, block } } },
+        std::array<Kernel, 4> {
             { { degrain_u8_4x4_spv, degrain_u8_4x4_spv_size, block },
               { degrain_u8_2x2_spv, degrain_u8_2x2_spv_size, block },
-              { degrain_u8_general_spv, degrain_u8_general_spv_size, block } } }
+              { degrain_u8_general_spv, degrain_u8_general_spv_size, block },
+              { compensate_u8_spv, compensate_u8_spv_size, block } } }
     };
     const auto & io_kernels = render_kernels[is_float    ? bits / 16
                                              : bits == 8 ? 3
@@ -813,14 +949,20 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
             spec.pad_x = p.pad_x;
             spec.pad_y = p.pad_y;
         }
-        add(io_kernels[d->super ? 2 : tile == 4 ? 0 : 1], d->render[c]);
+        add(io_kernels[d->compensate ? 3
+                       : d->super    ? 2
+                       : tile == 4   ? 0
+                                     : 1],
+            d->render[c]);
     }
     if (auto e = d->pipelines.compile(*d->gpu); !e.empty()) {
         return set_error(e);
     }
 
-    d->weight_bytes =
-        4 * static_cast<VkDeviceSize>(g.nbx) * g.nby * sets * ((dirs + 3) / 4);
+    if (!d->compensate) {
+        d->weight_bytes = 4 * static_cast<VkDeviceSize>(g.nbx) * g.nby * sets *
+                          ((dirs + 3) / 4);
+    }
     if (auto e = vsfeel_frame_scratch_error(d->weight_bytes, *d->gpu,
                                             "the block weights");
         !e.empty()) {
@@ -841,22 +983,24 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
     }
 
     DegrainData * data = d.release();
-    const VSFilterDependency deps[4] = {
-        { data->node, data->super ? rpStrictSpatial : rpGeneral },
-        { data->vectors, rpStrictSpatial },
-        { data->centre, rpStrictSpatial },
-        { data->super, rpGeneral }
-    };
+    // A frame of the clip can go into several.
+    const int spatial = data->shows.size() > 1 ? rpGeneral : rpStrictSpatial;
+    const VSFilterDependency deps[4] = { { data->node,
+                                           data->super ? spatial : rpGeneral },
+                                         { data->vectors, spatial },
+                                         { data->centre, spatial },
+                                         { data->super, rpGeneral } };
     VSNode * result = vsapi->createVideoFilterEx2(
-        "Degrain", data->vi, DegrainGetFrame, DegrainFree, fmParallel,
+        data->name, &data->out_vi, DegrainGetFrame, DegrainFree, fmParallel,
         ffGPUOutput, deps, data->super ? 4 : 3, data, core);
     if (result == nullptr) {
         // The core returns nullptr without running the free callback when the
         // node constructor throws, so release the instance through it here.
-        vsfeel_trace_error("Degrain", -1, "filter creation failed",
+        const std::string message = data->name + ": filter creation failed"s;
+        vsfeel_trace_error(data->name, -1, "filter creation failed",
                            data->gpu.get());
         DegrainFree(data, core, vsapi);
-        vsapi->mapSetError(out, "Degrain: filter creation failed");
+        vsapi->mapSetError(out, message.c_str());
         return;
     }
     vsapi->mapConsumeNode(out, "clip", result, maAppend);
@@ -867,7 +1011,8 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out,
 // ---------------------------------------------------------------------------
 
 void vsfeel_register_degrain(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
-    vspapi->registerFunction("Degrain",
+    static char names[2][11] { "Degrain", "Compensate" };
+    vspapi->registerFunction(names[0],
                              "clip:vnode:gpu;"
                              "vectors:vnode:gpu;"
                              "radius:int:opt;"
@@ -880,5 +1025,16 @@ void vsfeel_register_degrain(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "thscd2:float:opt;"
                              "center:vnode:gpu:opt;"
                              "super:vnode:gpu:opt;",
-                             "clip:vnode:gpu;", DegrainCreate, nullptr, plugin);
+                             "clip:vnode:gpu;", DegrainCreate, names[0],
+                             plugin);
+    vspapi->registerFunction(names[1],
+                             "clip:vnode:gpu;"
+                             "super:vnode:gpu;"
+                             "vectors:vnode:gpu;"
+                             "thsad:int:opt;"
+                             "time:float:opt;"
+                             "thscd1:int:opt;"
+                             "thscd2:float:opt;",
+                             "clip:vnode:gpu;", DegrainCreate, names[1],
+                             plugin);
 }

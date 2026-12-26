@@ -23,6 +23,7 @@ nav = [
         { "AnalyseMany" = "filters/analysemany.md" },
         { "Recalculate" = "filters/recalculate.md" },
         { "Degrain" = "filters/degrain.md" },
+        { "Compensate" = "filters/compensate.md" },
     ] },
     { "Interpolation" = [
         { "EEDI3" = "filters/eedi3.md" },

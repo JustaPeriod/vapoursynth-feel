@@ -13,7 +13,7 @@
 // A.G. Balakhnin (Fizick), dubhater and others.
 
 /*
- * Super and Degrain: the pixel half of the motion filters.
+ * Super, Degrain and Compensate: the pixel half of the motion filters.
  *
  *   PLANES writes a picture with its padding and the three half-pel planes
  *   LEVEL  halves a level of the super frame into the next coarser one
@@ -27,11 +27,16 @@
  *          lane renders 4x4 samples of one cell.
  *   GENERAL does the same for any overlap, block size, padding, and `sharp`, sample by
  *          sample, with the references from the super frame.
+ *   COMPENSATE is GENERAL with whole blocks of one direction in place of averages.
  *
  * RENDER computes a half-pel sample where it is used, from the clip itself. That
  * is exactly the sample of MVUtensils' padded half-pel planes, whose own rules
  * for the outermost rows only ever see the repeated edge.
  */
+
+#if defined(ENTRY_COMPENSATE)
+#define ENTRY_GENERAL
+#endif
 
 // Integers of every depth are computed alike and lie in 16 bits in the super frame.
 #if defined(IO_U8) || defined(IO_U16)
@@ -102,13 +107,19 @@ layout(constant_id = 28) const int ROWS = 1112;
 layout(constant_id = 29) const int PADDED_W = 1952;
 layout(constant_id = 30) const int PAD_X = 16;
 layout(constant_id = 31) const int PAD_Y = 16;
+#if defined(ENTRY_COMPENSATE)
+layout(constant_id = 32) const uint THSAD = 0;
+layout(constant_id = 33) const int TIME = 256; // how much of a vector, in 256ths
+layout(push_constant) uniform PushConstants { int dir; } pc;
+#endif
 
 #define GROUPS ((DIRS + 3) / 4) // of four directions, whose weights share a word
 
 // Per direction and block, row after row: x | y << 16, SAD.
 layout(std430, binding = 0) restrict readonly buffer VectorBuf { uvec2 record[]; };
 // The blocks above thscd1 per direction, then plane addresses: three per
-// direction, three of the centre, three of the output. 0: no such frame.
+// direction, three of the centre, three of the output. 0: no such frame. For COMPENSATE
+// the centre is the clip, and its super frame comes last.
 #define ADDRESS 50
 layout(std430, binding = 1) restrict buffer HeadBuf { uint head[]; };
 layout(std430, binding = 2) restrict buffer WeightBuf { uint weight[]; };
@@ -946,7 +957,12 @@ float super_at(uvec2 frame, int i) {
 
 // The reference's sample that `vector` leads to from p.
 float reference_at(uvec2 frame, int plane, ivec2 p, uint vector) {
+#if defined(ENTRY_COMPENSATE)
+    const ivec2 v =
+        ivec2(bitfieldExtract(int(vector), 0, 16), int(vector) >> 16) * TIME / 256;
+#else
     const ivec2 v = ivec2(bitfieldExtract(int(vector), 0, 16), int(vector) >> 16);
+#endif
     const ivec2 to = (p << PEL_SHIFT) + (v >> ivec2(SS_X, SS_Y));
     const ivec2 between = to & (1 << PEL_SHIFT) - 1;
     const ivec2 at = clamp((to >> PEL_SHIFT) + ivec2(PAD_X, PAD_Y), ivec2(0),
@@ -985,6 +1001,12 @@ float rendered(int plane, ivec2 p, float centre) {
             any(greaterThanEqual(i, whole_size))) {
             continue;
         }
+#if defined(ENTRY_COMPENSATE)
+        const uvec2 found = record[(pc.dir * NBY + b.y) * RECORDS + b.x];
+        const bool moved = found.y < THSAD;
+        precise float sum = 256.0 * reference_at(address(moved ? pc.dir : DIRS + 2, 0),
+                                                 plane, p, moved ? found.x : 0);
+#else
         const int word = ((SET * NBY + b.y) * NBX + b.x) * GROUPS;
         uint own = 256;
         for (int g = 0; g < DIRS; ++g) {
@@ -1001,6 +1023,7 @@ float rendered(int plane, ivec2 p, float centre) {
                 sum += product;
             }
         }
+#endif
         // Of a single block in a row the left side has a window, of a single one in a
         // column the lower side.
         precise float shape =
@@ -1033,6 +1056,12 @@ void main() {
         vec4 o, s;
         [[unroll]] for (int k = 0; k < 4; ++k) {
             s[k] = sample_at(address(DIRS, plane), to + k);
+#if defined(ENTRY_COMPENSATE)
+            if (head[pc.dir] > SCD_BLOCKS) {
+                o[k] = s[k]; // behind a scene change
+                continue;
+            }
+#endif
             o[k] = rendered(plane, at + ivec2(k, 0), s[k]);
         }
         if (LIMITED) {

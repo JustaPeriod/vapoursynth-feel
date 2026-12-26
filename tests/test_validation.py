@@ -323,7 +323,7 @@ _SCRIPT = textwrap.dedent(f"""\
         yuv = core.resize.Point(core.resize.Bicubic(src, format=vs.YUV420PS), format=fmt[name])
         node = core.vsfeel.Repair(yuv, core.std.FlipHorizontal(yuv), mode=[3, 8, 20])
     elif name.startswith("Motion"):
-        # Super, the search with its steps, and Degrain. Blocks of 16 have kernels of
+        # Super, the search with its steps, Degrain, and Compensate. Blocks of 16 have kernels of
         # their own, and refining in a filter of its own reads another clip's vectors.
         fmt = dict(Motion_f16=vs.YUV420PH, Motion_f32=vs.YUV420PS).get(name, vs.YUV420P16)
         yuv = core.resize.Point(core.resize.Bicubic(src, format=vs.YUV420PS), format=fmt)
@@ -332,6 +332,7 @@ _SCRIPT = textwrap.dedent(f"""\
         vectors = core.vsfeel.AnalyseMany(sup, radius=1, refine=0 if blk == 16 else 2)
         vectors = core.vsfeel.Recalculate(sup, vectors, blksize=8, overlap=4)
         node = core.vsfeel.Degrain(yuv, vectors)
+        node = core.vsfeel.Compensate(node, sup, vectors)
     elif name.startswith("Retinex"):
         # Every pass once, with counters that the next one reads.
         node = core.vsfeel.Retinex(dict(Retinex=g16, Retinex_f16=gh, Retinex_f32=gs)[name])
