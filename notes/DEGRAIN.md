@@ -63,6 +63,9 @@ of the super and vector frames, which the search shares.
   direction, in the order of the vectors. As one submission makes one frame, a clip nobody uses
   is not computed. The inner node's cache is off: several consumers switch it on, but
   they never share a frame.
+- **`feel_clamp` is Compensate with `interleave=0` and one `std.Expr`.** The vectors' property names
+  the super clip they need. First `min` with the upper limit, then `max` with the lower one, as in
+  vs-jetpack: with a negative `clamp` the limits can cross.
 - **u16 sums are exact in floats** (at most 65535 * 256 + 128). f32 adds in MVUtensils'
   order with `precise` and without `fma`, which RADV would split anyway.
 - **f16 is stored through `float16_t`**: `packHalf2x16` truncates on RADV and moved 47% of

@@ -1,4 +1,5 @@
-"""Tests for ``vsfeel.feel_degrain``, the GPU ``vsdenoise.mc_degrain``, and its prefilter.
+"""Tests for ``vsfeel.feel_degrain`` and ``feel_clamp``, the GPU ``mc_degrain`` and ``mc_clamp``, and
+for the prefilter.
 
 The whole chain, prefilter and search included, gives identical integers.
 
@@ -19,11 +20,12 @@ from harness import assert_same, make_clip, pixels
 require_optional("vsdenoise")
 reference_or_skip("mvu", "Super")
 
-from vsdenoise import MVToolsPreset, mc_degrain
+from vsdenoise import MVDirection, MVToolsPreset, mc_clamp, mc_degrain
 from vsdenoise import prefilter_to_full_range as reference
 from vstools import UnsupportedColorFamilyError
 
-from vsfeel import feel_degrain, prefilter_to_full_range
+from mv_reference import vectors_from_mvu
+from vsfeel import feel_clamp, feel_degrain, prefilter_to_full_range
 
 core = vs.core
 MAIN = {"tr": 2, "blksize": 64, "refine": 3}
@@ -222,3 +224,87 @@ def test_reuses_vectors_and_stays_on_the_gpu(tmp_path):
     first, vectors = feel_degrain(clip, overlap_div=4, export_globals=True)
     again = feel_degrain(clip, vectors)
     assert_same(pixels(again, 3), pixels(first, 3), tmp_path, "vectors of another overlap")
+
+
+def smear(clip):
+    """Far outside the range of the source at edges, as a much too strong filter is."""
+    return core.std.BoxBlur(clip, hradius=4, vradius=4)
+
+
+@pytest.mark.parametrize(
+    "fmt,search,kwargs",
+    [
+        ("YUV420P16", {}, {}),
+        ("YUV420P16", {"tr": 3}, {"clamp": 1.5}),
+        ("YUV420P16", {"tr": 3, "blksize": 32}, {"tr": 2, "clamp": (0.3, 4)}),
+        ("YUV420P16", {"tr": 2, "overlap_div": 4}, {"tr": 1}),
+        ("YUV444P16", {"preset": {"super_args": {"sharp": 1}}}, {"clamp": (2, 0)}),
+        ("YUV420P16", {}, {"thsad": 100, "time": 50.0}),
+        ("YUV420P16", {}, {"thscd": (100, 20.0)}),
+        ("YUV420P16", {}, {"clamp": -3}),
+        ("YUV420P8", {"tr": 2}, {"clamp": 1}),
+        ("YUV420P10", {}, {"clamp": (0.125, 0.4)}),
+        ("GRAY16", {"refine": 0}, {"clamp": 1}),
+    ],
+    ids=str,
+)
+def test_clamp_matches_reference(fmt, search, kwargs, tmp_path):
+    """With the vectors of the same search, in both plugins. The clip has a cut after frame 7."""
+    clip = clip_of(fmt, (320, 180))
+    flt, vectors = smear(clip), feel_degrain(clip, export_globals=True, **search)[1]
+    actual = feel_clamp(flt, clip, vectors, **kwargs)
+    expected = mc_clamp(flt, clip, mc_degrain(clip, export_globals=True, **search)[1], **kwargs)
+    assert actual.gpu_resident
+    changed = 0.0
+    for n in (0, 1, 3, 7, 8, 15):
+        a, b = pixels(actual, n), pixels(expected, n)
+        assert_same(a, b, tmp_path, f"{kwargs}, frame {n}")
+        changed += np.mean(b[0] != pixels(flt, n)[0]) / 6
+    assert 0.02 < changed < 1, "the reference did nothing"
+
+
+@pytest.mark.parametrize("fmt,tol", [("YUV420PS", 1e-6), ("YUV420PH", 2e-3)])
+def test_clamp_of_floats_is_close(fmt, tol, tmp_path):
+    """With the reference's vectors, because a few of a float search differ. Below 0 the limits
+    can cross, which only floats show: vs-jetpack makes it 0 for integers."""
+    clip, full = clip_of(fmt, (320, 180)), clip_of("YUV420PS", (320, 180))
+    mv = mc_degrain(full, export_globals=True, tr=2)[1]
+    pairs = zip(*mv.vectors.get_vectors(MVDirection.BOTH), strict=True)
+    vectors = vectors_from_mvu([v for pair in pairs for v in pair])
+    for clamp in ((0.5, 2), -3):
+        actual = feel_clamp(smear(clip), clip, vectors, clamp=clamp)
+        expected = mc_clamp(smear(full), full, mv, clamp=clamp)
+        for n in (0, 3, 8):
+            a, b = ([p.astype(np.float32) for p in pixels(x, n)] for x in (actual, expected))
+            assert_same(a, b, tmp_path, f"{clamp}, frame {n}", tol, 1.0)
+
+
+def test_clamp_to_one_side(tmp_path):
+    """Vectors of one direction, as ``Analyse`` makes them."""
+    clip = clip_of("YUV420P16", (320, 180))
+    mv = mc_degrain(clip, export_globals=True)[1]
+    before = mv.vectors.get_vectors(MVDirection.FORWARD)[1]
+    actual = feel_clamp(smear(clip), clip, vectors_from_mvu(before))
+    expected = mc_clamp(smear(clip), clip, mv, direction=MVDirection.FORWARD)
+    assert_same(pixels(actual, 3), pixels(expected, 3), tmp_path, "the frame before")
+
+
+def test_clamp_stays_on_the_gpu():
+    clip = core.std.GPUUpload(clip_of("YUV420P16", (320, 180)))
+    vectors = feel_degrain(clip, export_globals=True)[1]
+    actual, inserted = transfers(lambda: feel_clamp(clip, clip, vectors))
+    assert actual.gpu_resident and not inserted, inserted
+
+
+def test_clamp_rejects():
+    clip = clip_of("YUV420P16", (320, 180))
+    _, vectors = feel_degrain(clip, export_globals=True)
+    _, mv = mc_degrain(clip, export_globals=True)
+    for args, message in (
+        ((clip, clip, mv), "vectors must come from"),
+        ((clip, clip, clip), "vectors must come from"),
+        ((clip, clip, vectors, 0, 2), "tr must be between 1 and 1"),
+        ((clip_of("GRAY16", (320, 180)), clip, vectors), "format"),
+    ):
+        with pytest.raises(Exception, match=message):
+            feel_clamp(*args)
