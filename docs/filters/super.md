@@ -51,6 +51,7 @@ For Super, Analyse, AnalyseMany, Recalculate, Degrain, and Compensate together:
 - Blocks must be square, from 8 to 128 pixels.
 - `refine` in Analyse and AnalyseMany needs an overlap of half. With others, call [Recalculate](recalculate.md) for each step.
 - Only `pel` 1 and 2, `search` 1 to 3, and `trymany=0` are supported.
+- `pelsearch` and `searchparam` go up to 16, and `badrange` from 0 to 64. A negative `badrange` (MVUtensils' exhaustive search) is not supported.
 - With `search=1`, `pelsearch` goes up to 4 only (in Recalculate, `searchparam`), because larger ranges would take seconds per frame in noisy video.
 - `pelclip` and `prefix` do not exist. Degrain needs its [`super`](degrain.md) clip only for some settings, and `center` replaces `centersuper`.
 - [Compensate](compensate.md) takes the vectors of several directions at once and then returns a group of frames for every frame, or with `interleave=0` a clip for each direction.

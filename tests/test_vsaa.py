@@ -2,9 +2,8 @@
 
 The oracle is ``vsaa.based_aa`` driven by the same antialiaser and the same
 scalers, so the only steps that differ are the ones that cannot stay on the
-device: the core's GPU Point resize and Prewitt mask differ slightly from its
-host versions (measured bounds below). On u16 the reference's mask operator is
-the incorrect one (see ``test_feel_aa_u16_*``).
+device: the core's resizers on the GPU round otherwise than its host versions
+(measured bounds below).
 """
 
 # The optional oracles are imported through require_optional, which must run
@@ -17,13 +16,14 @@ import numpy as np
 import pytest
 import vapoursynth as vs
 
-from conftest import require_optional, transfers as _transfers
+from conftest import F16_STEP, require_optional, transfers as _transfers
 
 require_optional("vstools")
 require_optional("vsaa")
 
 from vsaa import based_aa
 from vskernels import Box, Catrom, CustomComplexKernel, Point
+from vsmasktools import Prewitt, Sobel
 from vsscale import ArtCNN
 
 import vsfeel
@@ -32,6 +32,9 @@ from vsfeel.vsaa import EEDI3, NNEDI3, feel_aa
 # based_aa's antialiaser settings, named explicitly so both chains run the same
 # filter rather than vsaa's bare EEDI3 defaults.
 AA_PARAMS = dict(alpha=0.125, beta=0.25, gamma=40.0, vthresh=(12.0, 24.0, 4.0))
+
+
+MASK_TOL = {"clip_gray16": 0, "clip_grayh": F16_STEP, "clip_grays": 1e-6}
 
 
 def _reference(clip, **kwargs):
@@ -55,11 +58,8 @@ def test_feel_aa_is_resident(clip_grays):
 
 # based_aa's own default supersampler is ArtCNN, a learned model whose imports
 # are incomplete in this environment, so every case names its scalers instead.
-# The reference runs most steps on the host and feel_aa on the device, and the
-# core's two implementations of one filter are not bit-identical in float: the
-# mask's Prewitt differs by ~5e-7 on this clip, and where that straddles the
-# binarize threshold the local result moves by a few e-3. The bounds below are
-# measured, per configuration, on this fixture.
+# The reference runs most steps on the host and feel_aa on the device, which round
+# floats differently: up to 4e-7 on this clip.
 # `rfactor=1.5` is looser on purpose: the core's GPU Point resize samples a
 # fractional ratio with a different phase than its own CPU path (measured 0.78
 # apart on a bare 1.5x upscale), so any Point supersample at a non-integer ratio
@@ -67,13 +67,13 @@ def test_feel_aa_is_resident(clip_grays):
 @pytest.mark.parametrize(
     "kwargs,mean_max,max_max",
     [
-        ({"supersampler": Catrom()}, 1e-5, 1.5e-2),
-        ({"supersampler": Point()}, 1e-5, 1.5e-2),
+        ({"supersampler": Catrom()}, 1e-6, 1e-5),
+        ({"supersampler": Point()}, 1e-6, 1e-5),
         ({"supersampler": Point(), "rfactor": 1.5}, 1e-3, 0.1),
         ({"supersampler": Point(), "mask": False}, 1e-6, 1e-5),
-        ({"supersampler": Point(), "pscale": 0.5}, 1e-5, 1.5e-2),
-        ({"supersampler": Point(), "postfilter": False}, 1e-5, 1.5e-2),
-        ({"supersampler": Point(), "mask_thr": 100}, 1e-5, 1.5e-2),
+        ({"supersampler": Point(), "pscale": 0.5}, 1e-6, 1e-5),
+        ({"supersampler": Point(), "postfilter": False}, 1e-6, 1e-5),
+        ({"supersampler": Point(), "mask_thr": 100}, 1e-6, 1e-5),
     ],
 )
 def test_feel_aa_matches_based_aa_float(clip_grays, kwargs, mean_max, max_max):
@@ -180,23 +180,14 @@ def test_feel_aa_keeps_chroma(clip_yuv420ps):
         assert np.array_equal(np.asarray(frame[p]), np.asarray(src[p]))
 
 
-def test_feel_aa_u16_against_based_aa(clip_gray16):
-    """u16 input: the residual is the reference's mask defect.
-
-    ``vsaa.based_aa`` builds its mask through vsmasktools, which routes integer
-    clips to the ``edgemasks`` plugin; its Prewitt disagrees with the reference
-    formula by up to 41228 on the 1-pixel border ring, while ``feel_aa`` uses
-    ``core.std.Prewitt``, which matches it exactly. Everything else in the chain
-    is bit-exact, so the difference is bounded by that mask at the frame edge
-    plus the 1 LSB the two box blurs round differently.
-    """
-    ref = _reference(clip_gray16, supersampler=Point(), downscaler=Catrom())
-    out = feel_aa(clip_gray16, supersampler=Point(), downscaler=Catrom())
-    a, b = _plane(ref), _plane(out)
-    d = np.abs(a - b)
-    interior = d[4:-4, 4:-4]
-    assert d.max() <= 400, f"border diff {d.max()} exceeds the measured bound"
-    assert interior.max() <= 16, f"interior diff {interior.max()} exceeds the measured bound"
+@pytest.mark.parametrize("downscaler,codes", [(None, 0), (Catrom(), 2)])
+def test_feel_aa_u16_against_based_aa(clip_gray16, downscaler, codes):
+    """Exact up to the border. The core's Catrom is a code off on the GPU, and based_aa adds
+    up two of them."""
+    kwargs = dict(supersampler=Point(), downscaler=downscaler)
+    ref = _reference(clip_gray16, **kwargs)
+    out = feel_aa(clip_gray16, **kwargs)
+    assert np.abs(_plane(ref) - _plane(out)).max() <= codes
 
 
 def test_feel_aa_user_settings_is_resident(clip_grays):
@@ -282,10 +273,39 @@ def test_feel_aa_cpu_prefilter_is_made_resident(clip_grays):
     assert d.max() <= 8e-3, f"max|d|={d.max()}"
 
 
-def test_feel_aa_show_mask(clip_grays):
-    mask = feel_aa(clip_grays, show_mask=True)
-    assert mask.format.num_planes == 1
-    assert mask.width == clip_grays.width
+@pytest.mark.parametrize("fixture", ["clip_gray16", "clip_grayh", "clip_grays"])
+def test_feel_aa_mask_matches_based_aa(fixture, request):
+    """Up to the border, on frames flagged interlaced too, which BasedAA itself refuses."""
+    clip = request.getfixturevalue(fixture).std.SetFrameProps(_FieldBased=2, _Range=0)
+    mask, transfers = _transfers(lambda: feel_aa(clip, mask_thr=40, show_mask=True))
+    want = based_aa(clip, mask_thr=40, show_mask=True)
+    assert mask.gpu_resident and transfers == []
+    assert np.abs(_plane(mask) - _plane(want)).max() <= MASK_TOL[fixture]
+    for name in ("_Range", "_FieldBased"):
+        assert mask.get_frame(0).props[name] == want.get_frame(0).props[name]
+
+
+@pytest.mark.parametrize(
+    "fixture,detector",
+    [("clip_gray16", Sobel), ("clip_gray16", "Kirsch"), ("clip_grayh", Sobel)],
+)
+def test_feel_aa_other_masks(fixture, detector, request):
+    """Inside the frame, within the code by which the two box blurs differ."""
+    clip = request.getfixturevalue(fixture).std.SetFrameProps(_Range=0)
+    mask = feel_aa(clip, mask=detector, show_mask=True)
+    want = based_aa(clip, mask=detector, show_mask=True)
+    assert np.abs(_plane(mask) - _plane(want))[3:-3, 3:-3].max() <= (MASK_TOL[fixture] or 1)
+    assert mask.get_frame(0).props["_Range"] == want.get_frame(0).props["_Range"]
+
+
+@pytest.mark.parametrize("detector", [Prewitt(multi=2), Sobel(lthr=0.5)], ids=["multi", "lthr"])
+def test_feel_aa_keeps_the_settings_of_a_detector(clip_gray16, detector):
+    """The filters that replace the plain ones have none, and would ignore them."""
+    mask = _plane(feel_aa(clip_gray16, mask=detector, show_mask=True))
+    want = _plane(based_aa(clip_gray16, mask=detector, show_mask=True))
+    plain = _plane(based_aa(clip_gray16, mask=type(detector), show_mask=True))
+    assert np.abs(mask - want).max() <= 1
+    assert np.abs(want - plain).max() > 1, "the settings change nothing here"
 
 
 def test_feel_aa_prefilter_clip(clip_grays):

@@ -54,8 +54,8 @@ YUV420P16 downloaded output**, default driver. `_ensure_resident` already
 collapses 4 auto transfers to 1 — the rest is the scaler's own round trip,
 floor ~1.4 ms/frame, exposed on a lighter chain or a device without a ReBAR
 heap. Four CPU-only steps
-replaced (see `vsaa.py`): `std.Prewitt`/`Sobel` (edgemasks is wrong at the
-border), `std.BoxBlur`, `std.Expr` (akarin avoidance), `core.resize` direct
+replaced (see `vsaa.py`): the edge mask (BasedAA's for Prewitt, `std.Sobel`),
+`std.BoxBlur`, `std.Expr` (akarin avoidance), `core.resize` direct
 (vstools proxy downloads even for Point) + resident NNEDI3 scaler; Box via
 `core.vsfeel.Box` (resident upscale too, `notes/BOX.md`). Dependency notes:
 `ArtCNN` needs `platformdirs` via `vsjetpack[scale]`; avoid `[full]`
@@ -76,10 +76,10 @@ Row kernel is 77% of GPU time (prep 18%, vcheck 3%, tail 2.4%; GPUTRACE batch 4;
 v0 prep includes input-upload wait, real ~291 µs), but GPU time is hidden:
 ablating the row kernel moves the graded run -0.4% — the per-frame transfer bill
 is the frame (`notes/EEDI3.md`; kernel ~1 IPC issue-bound there). Where
-`feel_aa` still differs from `based_aa` (1080p): u16 only edgemasks' Prewitt
-border ring (up to 41228 quantised; `std.Prewitt` exact, rest bit-exact); f32
-operator CPU/GPU rounding straddling the binarize threshold (≤1.5e-2 on a few
-pixels; `mask=False` → 1e-5); f16 ~1e-5 mean / ~1e-3 max with same flips;
+`feel_aa` still differs from `based_aa`, with our EEDI3 on both sides (360p):
+u16 and f16 bit-exact with Point and Box, with Catrom on the GPU 2 codes (as the
+upscaler, up to 37 in single pixels) and 4e-3; f32 ≤4e-7. The Prewitt mask is BasedAA's;
+until 2.0.0 it came from `core.std`, chosen for its border, and moved pixels there;
 fractional-rfactor Point supersample cannot match (GPU/CPU phase differs 0.78;
 integer ratios unaffected).
 

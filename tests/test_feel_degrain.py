@@ -20,6 +20,7 @@ from harness import assert_same, make_clip, pixels
 require_optional("vsdenoise")
 reference_or_skip("mvu", "Super")
 
+from jetpytools import CustomValueError
 from vsdenoise import MVDirection, MVToolsPreset, mc_clamp, mc_degrain
 from vsdenoise import prefilter_to_full_range as reference
 from vstools import UnsupportedColorFamilyError
@@ -211,6 +212,13 @@ def test_prefilter_of_a_preset_stays_on_the_gpu(tmp_path):
     a, b, other = (pixels(x, 3) for x in (actual, mc_degrain(clip, **kwargs), feel_degrain(clip)))
     assert_same(a, b, tmp_path, "slope 1")
     assert not np.array_equal(a[0], other[0]), "the curve did nothing"
+
+
+@pytest.mark.parametrize("blksize,refine,most", [(8, 1, 0), (16, 2, 1)])
+def test_too_many_steps(blksize, refine, most):
+    """mc_degrain goes on to 4x4 blocks. The first is what blksize=8 alone asks for."""
+    with pytest.raises(CustomValueError, match=f'"refine" must be at most {most}'):
+        feel_degrain(make_clip("GRAY16"), blksize=blksize, refine=refine)
 
 
 def test_reuses_vectors_and_stays_on_the_gpu(tmp_path):

@@ -157,7 +157,8 @@ def feel_degrain(
             noise and faster, but less accurate.
         overlap_div: Which part of a block overlaps the next one: 2 is a half, the
             most there is, and 0 is none.
-        refine: How often the vectors are refined with blocks of half the size.
+        refine: How often the vectors are refined with blocks of half the size, down to
+            8x8. With ``blksize=8`` it has to be 0.
         thsad: Blocks that differ more than this are not averaged. One value, or
             one for luma and one for chroma.
         thsad2: The same for the frames furthest away. Defaults to ``thsad``.
@@ -193,6 +194,14 @@ def feel_degrain(
 
         search = ensure_resident(clip if search is None else search)
         blocks, divs = normalize_seq(blksize, 2), normalize_seq(overlap_div, 2)
+        smallest = min(blocks)
+        if smallest >= 8 and refine > (most := smallest.bit_length() - 4):
+            raise CustomValueError(
+                f'"refine" must be at most {most} with blocks of {smallest}: each step halves '
+                "them, and the search stops at 8x8 (mc_degrain goes on to 4x4).",
+                feel_degrain,
+                refine,
+            )
         chroma = preset.get("chroma")
         chroma = True if chroma is None else chroma
         thsad_recalc = round(to_arr(thsad)[0] / 2) if thsad_recalc is None else thsad_recalc

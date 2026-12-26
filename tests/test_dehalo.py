@@ -423,7 +423,7 @@ def test_parallel_matches_serial():
         ("GRAY16", (64, 64), {"ss": 0.9}, '"ss" must be'),
         ("GRAY16", (64, 64), {"ss": 4.1}, '"ss" must be'),
         ("GRAY16", (64, 64), {"blur": 0}, '"blur" must be'),
-        ("GRAY16", (64, 64), {"blur": 7.1}, '"blur" must be'),
+        ("GRAY16", (64, 64), {"blur": 7.1}, 'pass "dehaloed"'),
         ("GRAY16", (64, 64), {"lowsens": -1}, '"lowsens" and "highsens"'),
         ("GRAY16", (64, 64), {"highsens": 101}, '"lowsens" and "highsens"'),
         ("GRAY16", (64, 64), {"darkstr": float("nan")}, "finite"),

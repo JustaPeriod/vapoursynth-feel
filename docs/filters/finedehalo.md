@@ -32,6 +32,8 @@ core.vsfeel.FineDehalo(
 
 Parameters with `[]` (except `planes`) take one value for all planes or one per plane.
 
+**Coming from vs-jetpack:** there, a tuple such as `blur=(2.0, 1.4)` or `brightstr=(0.85, 0.25)` runs one pass per value. Here, the same tuple means one value per plane, and the filter runs once, without an error. Run the passes with [DehaloAlpha](dehaloalpha.md) and give the result to `dehaloed`, as shown [below](#instead-of-vs-jetpacks-fine_dehalo).
+
 - ### `blur`, `lowsens`, `highsens`
     (float[], defaults: 1.4, 50, 50): Halo width and detail protection, passed to [DehaloAlpha](dehaloalpha.md).
 - ### `ss`
@@ -49,7 +51,7 @@ Parameters with `[]` (except `planes`) take one value for all planes or one per 
 - ### `pre_ss`
     (int, default: 1, values: 1, 2, or 4): Upscale with [NNEDI3](nnedi3.md) before dehaloing for cleaner results. `2` is about 3.6x as slow and `4` is much slower; cannot be used with `edgemask` or `dehaloed`.
 - ### `planes`
-    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only).
+    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only). In vs-jetpack, `planes=None` processes all planes; here, it is the same as leaving `planes` out, so pass `planes=[0, 1, 2]`.
 - ### `edgemask`
     (clip, optional): Custom edge mask (a clip marking lines); by default, built with Robinson3. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma only).
 - ### `dehaloed`
@@ -79,6 +81,9 @@ dehaloed = fine_dehalo(clip, pre_ss=2)
 # Another edge mask
 dehaloed = fine_dehalo(clip, edgemask=Kirsch)
 
+# Two passes
+dehaloed = fine_dehalo(clip, (2.0, 1.4), brightstr=(0.85, 0.25))
+
 # Two passes and contra-sharpening
 dehaloed = fine_dehalo(clip, blur=(1.2, 1.8), contra=0.5)
 ```
@@ -91,6 +96,11 @@ dehaloed = core.vsfeel.FineDehalo(clip, pre_ss=2)
 
 # Another edge mask
 dehaloed = core.vsfeel.FineDehalo(clip, edgemask=Kirsch().edgemask(clip))
+
+# Two passes
+rounds = core.vsfeel.DehaloAlpha(clip, blur=2.0, brightstr=0.85)
+rounds = core.vsfeel.DehaloAlpha(rounds, blur=1.4, brightstr=0.25)
+dehaloed = core.vsfeel.FineDehalo(clip, dehaloed=rounds)
 
 # Two passes and contra-sharpening, which runs on the CPU
 rounds = core.vsfeel.DehaloAlpha(clip, blur=1.2)

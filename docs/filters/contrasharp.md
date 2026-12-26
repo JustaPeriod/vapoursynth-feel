@@ -29,7 +29,7 @@ core.vsfeel.ContraSharp(
 - ### `mode`
     (int[], default: 3, range: 0..24 or 26..28): Clamping mode from [Repair](repair.md). Takes one value for all planes or one per plane.
 - ### `planes`
-    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only).
+    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only). In vs-jetpack, `planes=None` processes all planes; here, it is the same as leaving `planes` out, so pass `planes=[0, 1, 2]`.
 - ### `fine`
     (int, default: 0): Set to `1` to sharpen `flt` with [FineSharp](finesharp.md) internally, which is faster than a separate call. Cannot be combined with `sharp`.
 
