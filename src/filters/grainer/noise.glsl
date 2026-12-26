@@ -109,9 +109,14 @@ float fbm(float x, float y, int p) {
 }
 
 #if defined(WHOLE)
-// What a sample can hold: vs-noise writes it on a clip of neutral grey.
+// What a sample can hold: vs-noise writes it on a clip of neutral grey. AddNoise adds it
+// to the clip itself.
 int held(int v) {
+#if defined(ADD_NOISE)
+    return v;
+#else
     return clamp(v, -NEUTRAL, PEAK - NEUTRAL);
+#endif
 }
 #endif
 

@@ -1,4 +1,5 @@
-"""Tests for ``core.vsfeel.Grainer``, the GPU version of vsdeband's Grainer.
+"""Tests for ``core.vsfeel.Grainer``, the GPU version of vsdeband's Grainer, and for
+``core.vsfeel.AddNoise``, which is vs-noise's ``Add``.
 
 Gauss, Perlin, Simplex and FBM are vs-noise's sample for sample, and so is what vs-jetpack
 does with the grain on whole samples. Poisson draws other numbers, so its distribution is
@@ -442,3 +443,71 @@ def test_rejects(fmt, kwargs, message):
     clip = core.std.BlankClip(None, 128, 96, fmt, length=2)
     with pytest.raises(vs.Error, match=message):
         core.vsfeel.Grainer(clip, **{"strength": 3, **kwargs})
+
+
+def assert_adds(clip, frames=(0, 5), **kwargs):
+    """The same picture as from vs-noise."""
+    reference_or_skip("noise", "Add")
+    limit = 1.5e-6 if clip.format.sample_type == vs.FLOAT else 0
+    got, want = core.vsfeel.AddNoise(clip, **kwargs), core.noise.Add(clip, **kwargs)
+    for n in frames:
+        for p, (a, b) in enumerate(zip(pixels(got, n), pixels(want, n), strict=True)):
+            assert np.abs(a.astype(np.float64) - b).max() <= limit, (n, p)
+
+
+@pytest.mark.parametrize("kind", range(4))
+@pytest.mark.parametrize(
+    "fmt", ["GRAY8", "YUV420P8", "YUV422P10", "YUV444P12", "YUV420P16", "YUV420PS"]
+)
+def test_add_noise_matches_reference(kind, fmt):
+    clip = make_clip(fmt)
+    assert_adds(clip, type=kind, var=30, uvar=12)
+    for kwargs in ({"var": 0, "uvar": 9}, {"var": 9}, {"constant": 1}, {"every": 3, "seed": 7}):
+        assert_adds(clip, (4,), type=kind, **{"uvar": 5, **kwargs})
+
+
+@pytest.mark.parametrize("kind", range(4))
+@pytest.mark.parametrize("bits", [8, 10, 15, 16])
+def test_add_noise_ends_where_the_range_does(kind, bits):
+    """Black, white, and limited range, with noise far beyond half of the range. Strong noise
+    wraps around in the 8 or 16 bits that vs-noise keeps it in."""
+    fmt = core.query_video_format(vs.GRAY, vs.INTEGER, bits)
+    colors = [0, 16 << (bits - 8), 235 << (bits - 8), (1 << bits) - 1]
+    strips = [core.std.BlankClip(None, 67, 90, fmt.id, length=2, color=c) for c in colors]
+    clip = core.std.StackHorizontal(strips)
+    for var in (100, 5000, 60000):
+        assert_adds(clip, (1,), type=kind, var=var)
+
+
+def test_add_noise_arguments():
+    clip = make_clip("YUV444P16", (333, 251))
+    assert_adds(clip, var=800, uvar=3, hcorr=0.2, vcorr=0.9)
+    for kind in (1, 2, 3):
+        assert_adds(clip, type=kind, var=9, uvar=9, xsize=3.3, ysize=1.7)
+    assert_adds(clip, (5,), var=2, scale=3, opt=1)  # neither changes anything
+    rgb = make_clip("RGB48")
+    assert_adds(rgb, var=20, uvar=3)
+    # vs-noise reads behind its seeds for G and B, unless they are not used.
+    assert_adds(rgb, type=1, var=20, constant=1)
+    assert_adds(grey(vs.YUV420P16, length=300), (255, 256, 299), type=2, var=9, uvar=4)
+    still = core.vsfeel.AddNoise(clip, var=0)
+    assert all(map(np.array_equal, pixels(still, 1), pixels(clip, 1)))
+
+
+@pytest.mark.parametrize(
+    "fmt,kwargs,message",
+    [
+        (vs.GRAY32, {}, "8 to 16-bit"),
+        (vs.GRAY16, {"type": 5}, '"type" must be 0'),
+        (vs.GRAY16, {"opt": 5}, '"opt" must be 0'),
+        (vs.GRAY16, {"hcorr": 1.1}, '"hcorr" must be from 0 to 1'),
+        (vs.GRAY16, {"vcorr": -0.1}, '"vcorr" must be from 0 to 1'),
+        (vs.GRAY16, {"every": 0}, '"every" must be 1'),
+        (vs.GRAY16, {"ysize": 0}, '"ysize" must be from'),
+        (vs.GRAY16, {"var": 1e5}, '"var" must be up to'),
+    ],
+)
+def test_add_noise_rejects(fmt, kwargs, message):
+    clip = core.std.BlankClip(None, 128, 96, fmt, length=2)
+    with pytest.raises(vs.Error, match="AddNoise: .*" + message):
+        core.vsfeel.AddNoise(clip, **kwargs)
