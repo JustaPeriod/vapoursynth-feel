@@ -18,6 +18,7 @@ import textwrap
 
 import pytest
 
+from artcnn_network import network_file
 from conftest import CLIP_FRAMES, CLIP_PATH
 
 _LIFECYCLE_SCRIPT = textwrap.dedent(f"""\
@@ -77,6 +78,9 @@ _LIFECYCLE_SCRIPT = textwrap.dedent(f"""\
             tmp.get_frame(1)
             del tmp
             tmp = core.vsfeel.Box(f32, width=320, height=180)
+            tmp.get_frame(1)
+            del tmp
+            tmp = core.vsfeel.Model(f32, {network_file("C", 16)!r})
             tmp.get_frame(1)
             del tmp
             core.clear_cache()

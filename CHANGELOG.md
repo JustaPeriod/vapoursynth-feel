@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `core.vsfeel.AddNoise`, a GPU version of vs-noise, the noise inside Grainer on its own
 - `vsfeel.prefilter_to_full_range`, a GPU version of vs-jetpack's function. `feel_degrain` now uses it for every curve, also when a preset such as QTGMC's sets `slope`
 - `vsfeel.feel_clamp`, a GPU version of `vsdenoise.mc_clamp` that takes the motion vectors of `feel_degrain`
+- `core.vsfeel.Model` runs ArtCNN's ONNX files like a vs-mlrt plugin, and `vsfeel.Backend.VSFEEL` does it for vs-jetpack's `ArtCNN`
 
 ### Fixed
 

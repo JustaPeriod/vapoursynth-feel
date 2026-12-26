@@ -36,6 +36,7 @@ import sys
 
 import pytest
 
+from artcnn_network import network_file
 from conftest import COMPARE_PRELUDE, CLIP_PATH
 
 # Filters and the arguments the cycle test runs them with.  The concurrency test
@@ -52,6 +53,7 @@ FILTERS = [
     "EEDI3H",
     "EEDI3AA",
     "NNEDI3",
+    "Model",
     "WNNM",
     "Box",
     "Deband",
@@ -98,14 +100,14 @@ CORE = vs.core
 CORE.max_cache_size = 64
 
 NAMES = ["AWarp", "AWarpSharp", "Bilateral", "GaussBlur", "DFTTest", "NLMeans", "BM3D",
-         "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Box", "Deband",
+         "EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "Model", "WNNM", "Box", "Deband",
          "Retinex", "DebandDetailMask", "DeblockQED", "Deblock", "DCTFilter",
          "EdgeCleaner", "HQDering",
          "Hysteresis", "FineSharp", "ContraSharp", "Unsharpen", "FineDehalo", "Grainer",
          "BasedAA"]
 
 # u16-input predictors; the rest take gs
-_WIDE = ("EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "WNNM", "Deband")
+_WIDE = ("EEDI3", "EEDI3H", "EEDI3AA", "NNEDI3", "Model", "WNNM", "Deband")
 _DTYPE = {n: (np.uint16 if n in _WIDE else np.float32) for n in NAMES}
 
 _KWARGS = {
@@ -122,6 +124,7 @@ _KWARGS = {
     "EEDI3H": {"field": 1},
     "EEDI3AA": {"field": 3},
     "NNEDI3": {"field": 1},
+    "Model": {"network_path": __NETWORK__},
     "WNNM": {"sigma": 3.0, "radius": 0},
     "Box": {"width": 32, "height": 32},
     "Deband": {"iterations": 2},
@@ -341,10 +344,11 @@ main()
 """
 )
 
-_CYCLE_SCRIPT = _CYCLE_SCRIPT.replace("__NOISE_MKV__", repr(CLIP_PATH)).replace(
-    "__CYCLES__", str(CYCLES)
-)
-_CONCURRENCY_SCRIPT = _CONCURRENCY_SCRIPT.replace("__NOISE_MKV__", repr(CLIP_PATH))
+_COMMON_VALUES = {"__NOISE_MKV__": repr(CLIP_PATH), "__NETWORK__": repr(network_file("C", 16))}
+for _name, _value in _COMMON_VALUES.items():
+    _CYCLE_SCRIPT = _CYCLE_SCRIPT.replace(_name, _value)
+    _CONCURRENCY_SCRIPT = _CONCURRENCY_SCRIPT.replace(_name, _value)
+_CYCLE_SCRIPT = _CYCLE_SCRIPT.replace("__CYCLES__", str(CYCLES))
 
 
 def _run(script, argv=(), timeout=600.0):

@@ -68,15 +68,39 @@ struct Tuning {
     // 0 leaves it at a share of the VRAM.
     int eedi3_batch_mib = 0;
     int eedi3h_batch_mib = 0;
+
+    // 32-lane 2-tile-per-thread Winograd F(2x2, 3x3) shader for ArtCNN:
+    // halves weight loads per tile (+11% to +30% over 64-lane FP16 on NVIDIA).
+    bool artcnn_wino_t2 = false;
+    // 32-lane 4-tile-per-thread Winograd for F=32 (128 threads, 32 KiB shared):
+    // quarters weight loads per tile (+6% over T2 on an RTX 5070,
+    // +19% on a 5070 Ti Laptop).
+    bool artcnn_wino_t4_f32 = false;
+    // Winograd GEMM on tensor cores via VK_KHR_cooperative_matrix (16x16x16).
+    // Stays off by default on stock VapourSynth R83 because the core neither
+    // enables VK_KHR_cooperative_matrix nor exposes whether a VkDevice has it
+    // (the extension adds no device-level commands to probe). Activate manually
+    // with VSFEEL_ARTCNN_COOPMAT=1 on a core that enables the extension.
+    bool artcnn_coopmat = false;
+    // Strip height for ArtCNN C4F16: 128 fits RDNA MALL (32 MiB), 256 avoids
+    // barrier/halo overhead on NVIDIA's wider L2 (+19% at 720p on RTX 5070 Ti).
+    int artcnn_c4f16_strip_h = 128;
+    int artcnn_c4f32_strip_h = 0;
+    // Pre-record the internal ArtCNN Winograd chain into reusable secondary
+    // command buffers on NVIDIA so per-frame recording does not hit the
+    // driver's slow [vkrt] probe phase on sustained runs.
+    bool artcnn_sec_cb = false;
 };
 
 constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
-                            uint32_t compute_units) {
+                            uint32_t compute_units, bool mesh_derivatives) {
     Tuning t;
     if (vendor == 0x1002 && driver == kDriverRadv) {
         // Measured on a 7900 XTX. Another AMD driver compiles the kernels
         // differently, so it stays unmeasured.
         t.name = "AMD RADV 7900 XTX baseline";
+        // Three C4F32 tensors with halos fit the 8060S cache at 1080p.
+        t.artcnn_c4f32_strip_h = 64;
         t.bm3d_split_kernel = false;
         // 1.4x faster than 32x8 at four rounds (Radeon 8060S).
         t.deband_x = t.deband_pair_x = 16;
@@ -112,6 +136,14 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
             t.eedi3_batch_mib = 448;
             t.eedi3h_batch_mib = 640;
         }
+        // 32-lane 2-tile-per-thread Winograd (+11% to +30% over 64-lane FP16)
+        // and 256-row C4F16 strips (+19% at 720p) on RTX 5070 Ti.
+        t.artcnn_wino_t2 = true;
+        // Only the 50 series gains from 4 tiles per thread. The others lose 2%
+        // to 6%, and Turing 28%.
+        t.artcnn_wino_t4_f32 = mesh_derivatives;
+        t.artcnn_c4f16_strip_h = 256;
+        t.artcnn_sec_cb = true;
     }
     return t;
 }

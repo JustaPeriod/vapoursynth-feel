@@ -199,7 +199,7 @@ endif()
 # The include list is explicit rather than globbed: a new filter is one name
 # here, and CMake does not depend on a configure-time glob refresh.
 set(VK_VARIANTS)
-foreach(filter awarp basedaa bilateral bm3d box deband deblock dehalo dering dfttest edging
+foreach(filter artcnn awarp basedaa bilateral bm3d box deband deblock dehalo dering dfttest edging
         eedi3 gaussblur grainer hysteresis mvtools nlmeans nnedi3 repair retinex sharp wnnm)
     include("${VSFEEL_SRC_DIR}/filters/${filter}/variants.cmake")
 endforeach()
@@ -309,19 +309,20 @@ if(VK_SPIRV_VAL)
 else()
     set(VK_SPV_HEADER_DEPS ${VK_SPV_OUTPUTS})
 endif()
-# Removing a variant changes the header's command line (the list shrinks), and
-# Makefiles does not track that: stamp the argument list so the header is
-# regenerated, not left with the removed variant's arrays.
+# The modules' names go through a file, one per line: they are too long for a
+# command line on Windows. Removing a variant changes only that file, so the
+# header depends on it and isn't left with the removed variant's arrays.
 set(VK_SPV_HEADER "${CMAKE_CURRENT_BINARY_DIR}/spirv_binaries.h")
 set(VK_SPV_HASH "${CMAKE_CURRENT_BINARY_DIR}/spirv_hash.h")
 set(VK_SPV_HEADER_STAMP "${VK_SPV_HEADER}.args")
-file(GENERATE OUTPUT "${VK_SPV_HEADER_STAMP}" CONTENT "${VK_SPV_OUTPUTS}\n")
+list(JOIN VK_SPV_OUTPUTS "\n" VK_SPV_HEADER_ARGS)
+file(GENERATE OUTPUT "${VK_SPV_HEADER_STAMP}" CONTENT "${VK_SPV_HEADER_ARGS}\n")
 add_custom_command(
     OUTPUT "${VK_SPV_HEADER}" "${VK_SPV_HASH}"
     COMMAND ${Python3_EXECUTABLE} "${VSFEEL_TOOLS_DIR}/gen_spirv_header.py"
             --out "${VK_SPV_HEADER}"
             --hash-out "${VK_SPV_HASH}"
-            ${VK_SPV_OUTPUTS}
+            "@${VK_SPV_HEADER_STAMP}"
     DEPENDS ${VK_SPV_HEADER_DEPS}
             "${VK_SPV_HEADER_STAMP}"
             "${VSFEEL_TOOLS_DIR}/gen_spirv_header.py"
@@ -380,6 +381,8 @@ endif()
 # Plugin
 add_library(vsfeel SHARED
     src/core/vsfeel.cpp
+    src/filters/artcnn/artcnn.cpp
+    src/filters/artcnn/onnx.cpp
     src/filters/basedaa/basedaa.cpp
     src/filters/bilateral/bilateral.cpp
     src/filters/bm3d/bm3d.cpp

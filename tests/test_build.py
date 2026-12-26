@@ -284,8 +284,8 @@ def test_benchmark_synthetic_scripts_compile_and_eval(monkeypatch):
                 synth_format=spec.synth_format,
             )
             compile(vpy, f"<{name}/{plugin}>", "exec")
-            if chain.startswith("from "):
-                continue  # reference arms import vsaa, which may be absent
+            if chain.startswith("from ") or plugin == "ncnn":
+                continue  # reference arms import vsaa, which may be absent, or need ONNX models
             # The names the generated vpy prelude defines; the chain only ever
             # reads the clip and the vstools helpers applied to it.
             env = {
@@ -293,6 +293,7 @@ def test_benchmark_synthetic_scripts_compile_and_eval(monkeypatch):
                 "clip": MagicMock(),
                 "depth": MagicMock(),
                 "get_y": MagicMock(),
+                "vsscale": MagicMock(),
             }
             # A plugin's loader (resize2's box kernel) defines names the chain
             # uses, exactly as it does in the generated vpy.
@@ -525,6 +526,7 @@ def _stub_measuring(monkeypatch, tmp_path, page, bench):
     monkeypatch.setattr(page, "installed", lambda kind: "this one")
     names = {*page.FILTERS.values(), "vs-jetpack"}
     monkeypatch.setattr(page, "versions", lambda: {name: f"{name} 2" for name in names})
+    monkeypatch.setattr(page, "fetch_artcnn", lambda: None)
     monkeypatch.setattr(page.B, "DEFAULT_CLIP", str(tmp_path / "clip.mkv"))
     monkeypatch.setattr(page, "CLIP_SHA256", hashlib.sha256(b"").hexdigest())
     monkeypatch.setattr(
@@ -647,11 +649,94 @@ def test_benchmark_page_measures_vram(monkeypatch, tmp_path, page):
     assert after == before | dict.fromkeys(("Grainer", "Deblock"), [1.0, 2.0])
     text = page.pages()[tmp_path / "vram.md"]
     assert text.count("| 1.0 GB | 2.0 GB |") >= 2 and "[Grainer](filters/grainer.md " in text
-    halves = [re.findall(r"\[(\w+)\]\(", x) for x in text.splitlines() if x.startswith("| [")]
+    halves = [re.findall(r"\[([^]]+)\]\(", x) for x in text.splitlines() if x.startswith("| [")]
     left, right = ([x[i] for x in halves if i < len(x)] for i in (0, 1))
     assert left + right == sorted(after, key=str.lower) and len(left) - len(right) in (0, 1)
     by_hand = page.VRAM.read_text().partition("\n\nNote that")
     assert by_hand[1] and text.endswith("".join(by_hand[1:]))
+
+
+def test_benchmark_page_fetches_artcnn(monkeypatch, tmp_path, page):
+    """ArtCNN's models are downloaded once, and another release of them is refused."""
+    settings = pytest.importorskip("vsscale.mlrt.settings")
+    monkeypatch.setattr(settings, "get_onnx_folder", lambda *, global_: tmp_path)
+    sha = dict.fromkeys(page.ARTCNN_SHA256, hashlib.sha256(b"model").hexdigest())
+    monkeypatch.setattr(page, "ARTCNN_SHA256", sha)
+    runs = []
+
+    def download(command, check):
+        runs.append(command[1:])
+        folder = tmp_path / "artcnn" / command[5].partition("==")[2]
+        folder.mkdir(parents=True, exist_ok=True)
+        for model in sha:
+            (folder / f"ArtCNN_{model}.onnx").write_bytes(b"model")
+
+    monkeypatch.setattr(page.subprocess, "run", download)
+    page.fetch_artcnn()
+    page.fetch_artcnn()
+    assert runs == [
+        ["-m", "vsscale.mlrt", "onnx", "download", "ArtCNN==v1.6.2", "--global", "-y"],
+    ]
+    # vs-jetpack would take the newer one
+    (tmp_path / "artcnn" / "v1.7.0").mkdir()
+    with pytest.raises(SystemExit, match="another release"):
+        page.fetch_artcnn()
+
+
+def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
+    """ArtCNN has three rows, against ncnn, and its VRAM is measured on luma."""
+    real_docs = page.DOCS
+    rows = page.names()["Filters"]
+    for model in ("C4F16", "C4F32", "R8F64"):
+        row = f"ArtCNN, {model}"
+        path = f"vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_{model}&#x27;)"
+        assert f'[{row}](filters/model.md "core.vsfeel.Model(clip, {path})")' in rows[row]
+        assert (
+            f"vsscale.ArtCNN.{model}(backend=vsscale.Backend.NCNN).supersample(clip)" in rows[row]
+        )
+
+    # ncnn doesn't take u16, so only there it may have no fps.
+    def bench(row, fmt, arms):
+        assert (row, arms) == ("artcnn", ["vsfeel", "ncnn"])
+        return {"vsfeel": 100.0} if fmt == "u16" else {"vsfeel": 100.0, "ncnn": 50.0}
+
+    _stub_measuring(monkeypatch, tmp_path, page, bench)
+    page.measure("card", ["ArtCNN, C4F16", "ArtCNN, R8F64"])
+    card = json.loads((tmp_path / "benchmarks" / "card.json").read_text())
+    entry = {"reference": "ncnn 2", "u16": [100.0, 0.0]}
+    entry |= dict.fromkeys(("f16", "f32"), [100.0, 50.0])
+    assert card["fps"] == {"ArtCNN, C4F16": entry, "ArtCNN, R8F64": entry}
+
+    # benchmark.py rejects chroma/unknown models rather than feeding them GRAY16.
+    bench = _load_module("benchmark", BENCHMARK)
+    monkeypatch.setattr(
+        sys, "argv", ["benchmark.py", "--filter", "artcnn", "--artcnn-args", "model=R8F64_Chroma"]
+    )
+    ns = bench.parse_args()
+    spec = bench.FILTERS["artcnn"]
+    bench._apply_filter_args(ns, "artcnn", spec)
+    with pytest.raises(SystemExit, match="luma models only"):
+        spec.build(ns, spec.input, spec)
+
+    # VRAM measurement extracts luma via get_y(clip) and matches only the requested ArtCNN row.
+    scripts = []
+
+    def run_vspipe(script, seconds, timeout, no_download, requests):
+        text = script.read_text()
+        scripts.append(text)
+        note = re.search(r'open\("?\'?([^"\')]+)', text)[1]
+        Path(note).write_text(str(1 << 30))
+
+    vram_dir = tmp_path / "vram"
+    shutil.copytree(real_docs / "benchmarks", vram_dir / "benchmarks")
+    monkeypatch.setattr(page, "DOCS", vram_dir)
+    monkeypatch.setattr(page.B, "run_vspipe", run_vspipe)
+    page.measure_vram(["ArtCNN, C4F16"])
+    assert len(scripts) == 6
+    assert all("core.vsfeel.Model(get_y(clip), vsscale.get_model_path(" in s for s in scripts)
+    vram_md = page.pages()[vram_dir / "vram.md"]
+    assert "[ArtCNN, C4F16](filters/model.md " in vram_md
+    assert "[ArtCNN, C4F32]" not in vram_md
 
 
 def test_benchmark_page_names_the_cpu(monkeypatch, tmp_path, page):

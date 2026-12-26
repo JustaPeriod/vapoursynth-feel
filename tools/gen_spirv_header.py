@@ -3,6 +3,8 @@
 
 Usage: gen_spirv_header.py --out <header> [--hash-out <header>] <spv files...>
 
+@<file> stands for the arguments in that file, one per line.
+
 Symbol names are derived from the input filenames, so adding a shader
 variant only requires adding its glslc rule to the filter's variants.cmake
 (which appends to VK_VARIANTS; CMake turns each entry into a rule that
@@ -130,7 +132,7 @@ def emit_hash(path: Path, value: str, families: dict[str, str]) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars="@")
     parser.add_argument("--out", required=True, help="output header path")
     parser.add_argument(
         "--hash-out",

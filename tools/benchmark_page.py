@@ -67,11 +67,19 @@ CELL = r"(?<=\| )`(.+?)`(?= \|)"  # of a table, with numbers
 DOCS_URL = "https://docs.thefeeltra.in/"
 CLIP_URL = "https://thefeeltra.in/clip.mkv"
 CLIP_SHA256 = "b402bc5f79c3d09f9b8bd058d27280b0b1eb5527987156e07983739ac7b60ef5"
+# The ONNX models, for vsfeel and ncnn.
+ARTCNN = "v1.6.2"
+ARTCNN_SHA256 = {
+    "C4F16": "7a6436299b8c757dbb7084ac39a25c310db1941133e73d1ee3e74c8b3bddc1ca",
+    "C4F32": "b1a1130469a0538d4484fc3d6ca39854ef3906a3a01df8799997b6ed0408f6ea",
+    "R8F64": "e446f67ce1c36e281d4fccf3082956656d605c101450406fbec0ad372f44722c",
+}
 
 # The filters and what they are compared with: the fastest plugin that does the same work, on
 # the GPU where there is one.
 FILTERS = {
     "addnoise": "noise",
+    "artcnn": "ncnn",
     "bilateral": "vszip",
     "bm3d": "vszip",
     "compensate": "mvu",
@@ -87,9 +95,14 @@ FILTERS = {
     "repair": "zsmooth",
     "wnnm": "nss_vk",
 }
+# Filters that take more than one row of the Filters table: (row title, args string).
+VARIANTS: dict[str, tuple[tuple[str, str], ...]] = {
+    "artcnn": tuple((f"ArtCNN, {m}", f"model={m}") for m in ("C4F16", "C4F32", "R8F64")),
+}
 ON_CPU = ("hysteresis", "mvu", "noise", "zsmooth")
 NOT_TAKEN = {  # formats that the reference of a filter doesn't support
     "addnoise": ("f16",),
+    "artcnn": ("u16",),
     "bm3d": ("u16", "f16"),
     "compensate": ("f16",),
     "dfttest": ("f16",),
@@ -99,6 +112,7 @@ NOT_TAKEN = {  # formats that the reference of a filter doesn't support
 PACKAGES = {  # else vapoursynth-<name>
     "dctf": "vapoursynth-dctfilter",
     "mvu": "vapoursynth-mvutensils",
+    "ncnn": "vapoursynth-mlrt-ncnn",
     "noise": "vsnoise",
     "nss_vk": "vapoursynth-nssfactory",
     "vs-jetpack": "vsjetpack",
@@ -131,10 +145,42 @@ def installed(kind: str) -> str:
     return subprocess.check_output([sys.executable, "-c", probe], text=True).strip()
 
 
+def _filter_rows() -> list[tuple[str, str, str, str | None]]:
+    """Every row of the Filters table as ``(row title, filter key, reference, args)``."""
+    rows = []
+    for fname, reference in FILTERS.items():
+        if fname in VARIANTS:
+            rows.extend((title, fname, reference, args) for title, args in VARIANTS[fname])
+        else:
+            rows.append((B.FILTERS[fname].title, fname, reference, ARGS.get(fname)))
+    return rows
+
+
 def versions() -> dict[str, str]:
     """The references with their installed versions."""
     names = {*FILTERS.values(), "vs-jetpack"}
     return {x: f"{x} {metadata.version(PACKAGES.get(x, f'vapoursynth-{x}'))}" for x in names}
+
+
+def fetch_artcnn() -> None:
+    """Let vs-jetpack download ArtCNN's models, unless it has them already."""
+    from vsscale.mlrt.settings import get_onnx_folder
+
+    folder = get_onnx_folder(global_=True) / "artcnn"
+
+    def ready() -> bool:
+        used = max(folder.glob("*"), default=folder)  # vs-jetpack takes the newest release
+        files = {used / f"ArtCNN_{model}.onnx": sha for model, sha in ARTCNN_SHA256.items()}
+        return all(
+            x.exists() and hashlib.sha256(x.read_bytes()).hexdigest() == sha
+            for x, sha in files.items()
+        )
+
+    if not ready():
+        download = ["onnx", "download", f"ArtCNN=={ARTCNN}", "--global", "-y"]
+        subprocess.run([sys.executable, "-m", "vsscale.mlrt", *download], check=True)
+    if not ready():
+        sys.exit(f"{folder} is incomplete or has another release than ArtCNN {ARTCNN}")
 
 
 def measure(name: str, wanted: list[str]) -> None:
@@ -159,6 +205,8 @@ def measure(name: str, wanted: list[str]) -> None:
     schedule = B._make_schedule(ns)
     used = versions()
     failed = []
+    if kind == "gpu" and (not wanted or {row for row, _ in VARIANTS["artcnn"]} & {*wanted}):
+        fetch_artcnn()
 
     def add(
         row: str,
@@ -188,16 +236,16 @@ def measure(name: str, wanted: list[str]) -> None:
         path.write_text(text + "\n")
 
     for ns.format in B.FORMAT_TYPES:
-        for fname, reference in FILTERS.items():
+        for row, fname, reference, args in _filter_rows():
             ns.requests = REQUESTS.get(fname, 16)
-            setattr(ns, f"{fname}_args", ARGS.get(fname))
+            setattr(ns, f"{fname}_args", args)
 
             def run(arms: list[str], fname: str = fname) -> dict[str, float]:
                 ns.plugins = arms
                 return B.bench_filter(fname, ns, schedule)
 
             taken = ns.format not in NOT_TAKEN.get(fname, ())
-            add(B.FILTERS[fname].title, ns.format, reference, taken, reference in ON_CPU, run)
+            add(row, ns.format, reference, taken, reference in ON_CPU, run)
         for row in (row for table in C.TABLES.values() for row in table if ns.format in C.FORMATS):
             add(
                 C._name(row.vsfeel),
@@ -228,13 +276,18 @@ def measure_vram(wanted: list[str]) -> None:
     """The most VRAM in GB that a script with only this call used in three runs, 1080p and 2160p."""
     path = DOCS / "benchmarks" / "vram.json"
     data = json.loads(path.read_text()) if path.exists() else {}
-    calls = {B.FILTERS[x].title: calls["vsfeel"] for x, calls in filter_calls().items()}
+    calls = {row: calls["vsfeel"] for row, calls in filter_calls().items()}
+    for row, call in calls.items():
+        if call.startswith("core.vsfeel.Model("):
+            calls[row] = B._input_on(call, "get_y(clip)")
     for row in (row for table in C.TABLES.values() for row in table):
         calls.setdefault(C._name(row.vsfeel).partition(",")[0], row.vsfeel)  # one Grainer
     calls |= VRAM_ROWS
     ns = B.parse_args(["--threads", "16"])
+    wanted_set = set(wanted)
+    wanted_base = {x.partition(",")[0] for x in wanted}
     for row, call in calls.items():
-        if wanted and row not in {x.partition(",")[0] for x in wanted}:
+        if wanted and row not in wanted_set and row not in wanted_base:
             continue
         data[row] = []
         for scale in (1, 2):
@@ -254,22 +307,23 @@ def filter_calls() -> dict[str, dict[str, str]]:
     """The calls of every row in FILTERS, by plugin."""
     ns = B.parse_args([])
     calls = {}
-    for fname, reference in FILTERS.items():
+    for row, fname, reference, args in _filter_rows():
         spec = B.FILTERS[fname]
         ns.plugins = ["vsfeel", reference]
-        setattr(ns, f"{fname}_args", ARGS.get(fname))
+        setattr(ns, f"{fname}_args", args)
         B._apply_filter_args(ns, fname, spec)
-        calls[fname] = spec.build(ns, "clip", spec)
+        calls[row] = spec.build(ns, "clip", spec)
     return calls
 
 
 def names() -> dict[str, dict[str, str]]:
     """The first two cells of every row, by table."""
     filters = {}
-    for fname, calls in filter_calls().items():
-        title, reference = B.FILTERS[fname].title, FILTERS[fname]
-        shown = {title: "vsfeel", f"{reference}{'*' * (reference in ON_CPU)}": reference}
-        filters[title] = " | ".join(
+    all_calls = filter_calls()
+    for row, fname, reference, _ in _filter_rows():
+        calls = all_calls[row]
+        shown = {row: "vsfeel", f"{reference}{'*' * (reference in ON_CPU)}": reference}
+        filters[row] = " | ".join(
             link(name, calls[plugin], DEFAULTS.get(fname, "")) for name, plugin in shown.items()
         )
     return {"Filters": filters} | {

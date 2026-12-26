@@ -895,7 +895,8 @@ vsfeel_devices::Tuning vsfeel_tuning(const GPUDevice & gpu) {
         vsfeel_limit_u32("VSFEEL_LIMIT_VENDOR_ID", gpu.vendor_id),
         vsfeel_limit_u32("VSFEEL_LIMIT_DRIVER_ID", gpu.driver_id),
         vsfeel_limit_u32("VSFEEL_LIMIT_WARPS_PER_SM", gpu.warps_per_sm),
-        vsfeel_limit_u32("VSFEEL_LIMIT_COMPUTE_UNITS", gpu.compute_units));
+        vsfeel_limit_u32("VSFEEL_LIMIT_COMPUTE_UNITS", gpu.compute_units),
+        gpu.mesh_derivatives);
 
     // BM3D's fused kernel lives off comparing four samples at once.
     t.bm3d_split_kernel = t.bm3d_split_kernel || !gpu.fast_dot4x8;
@@ -987,6 +988,10 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     VkPhysicalDeviceShaderIntegerDotProductProperties dot_product {};
     dot_product.sType =
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_PROPERTIES;
+    VkPhysicalDeviceFloatControlsProperties float_controls {};
+    float_controls.sType =
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES;
+    dot_product.pNext = &float_controls;
     push_desc.pNext = &dot_product;
     subgroup.pNext = &size_control;
     VkPhysicalDeviceProperties2 props {};
@@ -1010,6 +1015,8 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     dev->subgroup_ops = subgroup.supportedOperations;
     dev->fast_dot4x8 =
         dot_product.integerDotProduct4x8BitPackedUnsignedAccelerated == VK_TRUE;
+    dev->feat_shader_rte_float16 =
+        float_controls.shaderRoundingModeRTEFloat16 == VK_TRUE;
     if (push_desc.maxPushDescriptors > 0) {
         // Clamped to the helper's fixed arrays: a device reporting more than
         // GPU_MAX_BINDINGS must not make gpu_push_set_layout index past them.
@@ -1024,10 +1031,18 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
         VkPhysicalDeviceShaderSMBuiltinsPropertiesNV sm {};
         sm.sType =
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SM_BUILTINS_PROPERTIES_NV;
+        // A driver that doesn't know it leaves it at false.
+        VkPhysicalDeviceComputeShaderDerivativesPropertiesKHR derivatives {};
+        derivatives.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_PROPERTIES_KHR;
+        sm.pNext = &derivatives;
         unit_props.pNext = &sm;
         vk->vkGetPhysicalDeviceProperties2(handles.physicalDevice, &unit_props);
         dev->compute_units = std::max(1u, sm.shaderSMCount);
         dev->warps_per_sm = sm.shaderWarpsPerSM;
+        // Not == VK_TRUE: NVIDIA's drivers 615 and 620 say 4096.
+        dev->mesh_derivatives =
+            derivatives.meshAndTaskShaderDerivatives != VK_FALSE;
     } else if (device_extension_present(
                    vk, handles.physicalDevice,
                    VK_AMD_SHADER_CORE_PROPERTIES_EXTENSION_NAME)) {
@@ -1144,9 +1159,12 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
         feature_tail = &atomic_float;
     }
 
+    VkPhysicalDeviceVulkan12Features f12 {};
+    f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    f12.pNext = feature_tail;
     VkPhysicalDeviceVulkan13Features f13 {};
     f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-    f13.pNext = feature_tail;
+    f13.pNext = &f12;
     VkPhysicalDeviceFeatures2 features {};
     features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     features.pNext = &f13;
@@ -1156,6 +1174,7 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
     // subgroup size or full subgroups while the bit is actually set.
     dev->subgroup_size_control = f13.subgroupSizeControl == VK_TRUE;
     dev->compute_full_subgroups = f13.computeFullSubgroups == VK_TRUE;
+    dev->feat_shader_float16 = f12.shaderFloat16 == VK_TRUE;
 
     // The aggregation kernel calls atomicAdd on a float storage buffer, which
     // is shaderBufferFloat32AtomicAdd alone: shaderBufferFloat32Atomics (load,
@@ -1209,8 +1228,9 @@ get_gpu_device(VSCore * core, const VSAPI * vsapi) {
         fprintf(stderr, "[vsfeel] transfer queue family %u index %u\n",
                 handles.transferQueueFamily, handles.transferQueueIndex);
         fprintf(stderr,
-                "[vsfeel] optional features: float32AtomicAdd=%d (float=%d "
-                "float2=%d add=%d atomics=%d)\n",
+                "[vsfeel] optional features: float16=%d rteFloat16=%d "
+                "float32AtomicAdd=%d (float=%d float2=%d add=%d atomics=%d)\n",
+                dev->feat_shader_float16, dev->feat_shader_rte_float16,
                 dev->feat_atomic_float32_add, has_atomic_float,
                 has_atomic_float2,
                 atomic_float.shaderBufferFloat32AtomicAdd == VK_TRUE,
@@ -1251,6 +1271,7 @@ VapourSynthPluginInit2(VSPlugin * plugin, const VSPLUGINAPI * vspapi) {
     vspapi->registerFunction("Version", "", "version:data;", versionReport,
                              nullptr, plugin);
 
+    vsfeel_register_artcnn(vspapi, plugin);
     vsfeel_register_basedaa(vspapi, plugin);
     vsfeel_register_bilateral(vspapi, plugin);
     vsfeel_register_bm3d(vspapi, plugin);

@@ -21,6 +21,7 @@ import textwrap
 import pytest
 import vapoursynth as vs
 
+from artcnn_network import network_file
 from conftest import CLIP_PATH
 
 _LAYER = "VK_LAYER_KHRONOS_validation"
@@ -68,6 +69,11 @@ FILTERS = [
     "EEDI3H_f16_mask",
     "NNEDI3",
     "NNEDI3_f16",
+    "Model",
+    "Model_f16",
+    "Model_f32",
+    "Model_chroma",
+    "Model_sec_cb",
     "Box",
     "Box_f16",
     "Box_f32",
@@ -432,6 +438,19 @@ _SCRIPT = textwrap.dedent(f"""\
         node = core.vsfeel.NNEDI3(g16, field=1)
     elif name == "NNEDI3_f16":
         node = core.vsfeel.NNEDI3(gh, field=1)
+    elif name == "Model":
+        node = core.vsfeel.Model(g16, {network_file("C", 16)!r})
+    elif name == "Model_f16":
+        node = core.vsfeel.Model(gh, {network_file("C", 32)!r})
+    elif name == "Model_f32":
+        node = core.vsfeel.Model(gs, {network_file("R", 64)!r})
+    elif name == "Model_chroma":
+        yuv444 = core.resize.Point(src, format=vs.YUV444P16)
+        node = core.vsfeel.Model(yuv444, {network_file("R", 64, 3, 2)!r})
+    elif name == "Model_sec_cb":
+        os.environ["VSFEEL_ARTCNN_SEC_CB"] = "1"
+        os.environ["VSFEEL_ARTCNN_STRIP_H"] = "64"
+        node = core.vsfeel.Model(g16, {network_file("C", 32)!r})
     else:
         raise SystemExit("unknown filter %r" % name)
 
@@ -486,6 +505,7 @@ def test_validation_layer_smoke(filter_name):
         ("EEDI3H", {"field": 1}),
         ("EEDI3AA", {"field": 3}),
         ("NNEDI3", {"field": 1}),
+        ("Model", {"network_path": network_file("C", 16)}),
         ("WNNM", {}),
         ("Box", {"width": 32, "height": 16}),
         ("Deband", {}),
