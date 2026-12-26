@@ -22,6 +22,8 @@ core.vsfeel.DehaloAlpha(
 
 Parameters with `[]` (except `planes`) take one value for all planes or one per plane.
 
+**Coming from vs-jetpack:** there, a tuple such as `blur=(1.2, 1.8)` or `brightstr=(0.9, 0.5)` runs one pass per value. Here, the same tuple means one value per plane, and the filter runs once, without an error. Call it once per pass instead, as shown [below](#instead-of-vs-jetpacks-dehalo_alpha).
+
 - ### `blur`
     (float[], default: 1.4, range: > 0 and <= 7): Blur width in pixels used to isolate halos. Raise it for wider halos.
 - ### `lowsens`, `highsens`
@@ -31,7 +33,7 @@ Parameters with `[]` (except `planes`) take one value for all planes or one per 
 - ### `darkstr`, `brightstr`
     (float[], defaults: 0, 1, normally 0..1): Strength of dark and bright halo removal (`1` is full strength). By default, only bright halos are removed.
 - ### `planes`
-    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only); for RGB clips, pass `[0, 1, 2]`.
+    (int[], default: 0): Which planes to process. Defaults to `0` (luma, the brightness plane, only); for RGB clips, pass `[0, 1, 2]`. In vs-jetpack, `planes=None` processes all planes; here, it is the same as leaving `planes` out, so pass `planes=[0, 1, 2]`.
 - ### `blurred`
     (clip, optional): Custom blurred clip to use instead of the built-in blur. Must match `clip` in format, dimensions, and frame count (may be gray when processing luma only).
 
@@ -50,15 +52,15 @@ from vsdehalo import dehalo_alpha
 dehaloed = dehalo_alpha(clip, blur=1.8)
 
 # Two passes
-dehaloed = dehalo_alpha(clip, blur=(1.2, 1.8))
+dehaloed = dehalo_alpha(clip, blur=(1.2, 1.8), brightstr=(0.9, 0.5))
 ```
 
 ```python title="vsfeel"
 dehaloed = core.vsfeel.DehaloAlpha(clip, blur=1.8)
 
 # Two passes
-dehaloed = core.vsfeel.DehaloAlpha(clip, blur=1.2)
-dehaloed = core.vsfeel.DehaloAlpha(dehaloed, blur=1.8)
+dehaloed = core.vsfeel.DehaloAlpha(clip, blur=1.2, brightstr=0.9)
+dehaloed = core.vsfeel.DehaloAlpha(dehaloed, blur=1.8, brightstr=0.5)
 ```
 
 In 16-bit integer clips, a few pixels in 10,000 can differ by 1 (out of 65535), and rarely by 2. Float clips differ only by rounding.

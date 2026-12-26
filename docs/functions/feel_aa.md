@@ -46,7 +46,7 @@ vsfeel.feel_aa(
 - ### `show_mask`
     (bool, default: `False`): Set to `True` to output the edge mask instead of the filtered clip. Ignored when `mask` is a clip or `False`.
 
-Accepts gray and YUV clips with even width and height, and processes luma (brightness) only.
+Accepts gray and YUV clips with even width and height, and processes luma (brightness) only. Separate interlaced video into fields before calling this function.
 
 The default supersampler, `ArtCNN`, accepts float clips only and requires downloading its model once (either in your script's folder or globally):
 

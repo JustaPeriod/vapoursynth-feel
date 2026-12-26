@@ -29,6 +29,8 @@ core.vsfeel.Unsharpen(
 
 Also accepts 8- to 15-bit integer clips.
 
+Works on whole frames and ignores `_FieldBased`. Separate interlaced video into fields before calling this filter. vs-jetpack's `unsharpen` blurs each field of an interlaced frame on its own.
+
 ## Examples
 
 ```python
