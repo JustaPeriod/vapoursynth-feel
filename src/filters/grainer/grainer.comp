@@ -26,8 +26,8 @@
  * (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack, Copyright (c) 2020 -
  * 2025 Jaded-Encoding-Thaumaturgy, MIT licence), with the noise of vs-noise
  * (https://github.com/wwww-wwww/vs-noise by w, GPL-3.0-or-later; a fork of HolyWu's
- * AddNoise, after AddGrain, Copyright (c) 2002 Tom Barry, by Foxyshadis, Firesledge and
- * LaTo INV.) and the mask of vszip's AdaptiveGrainMask
+ * VapourSynth version of AddGrain, Copyright (c) 2002 Tom Barry, by Foxyshadis,
+ * Firesledge and LaTo INV.) and the mask of vszip's AdaptiveGrainMask
  * (https://github.com/dnjulek/vapoursynth-zip, Copyright (c) 2024 Julek, MIT licence),
  * which is kageru's adaptivegrain
  * (https://github.com/Irrational-Encoding-Wizardry/adaptivegrain, Copyright (c) 2021

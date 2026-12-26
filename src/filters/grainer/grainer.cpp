@@ -171,8 +171,8 @@ struct GrainerData {
 // ---------------------------------------------------------------------------
 //
 // From vs-noise (https://github.com/wwww-wwww/vs-noise) by w, GPL-3.0-or-later, a
-// fork of HolyWu's AddNoise. The order of the draws and of the float operations
-// is what makes the grain the same.
+// fork of HolyWu's VapourSynth version of AddGrain. The order of the draws and of the
+// float operations is what makes the grain the same.
 
 static uint64_t next_random(uint64_t & state) {
     state = 1664525ULL * state + 1013904223ULL;
