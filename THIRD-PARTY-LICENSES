@@ -65,7 +65,7 @@ In: WNNM
 
 SimplexNoise: https://github.com/SRombauts/SimplexNoise
 Copyright (c) 2012-2018 Sebastien Rombauts (sebastien.rombauts@gmail.com)
-In: Grainer, by way of vs-noise
+In: AddNoise, Grainer, by way of vs-noise
 
 adaptivegrain: https://github.com/Irrational-Encoding-Wizardry/adaptivegrain
 Copyright © 2021 kageru
@@ -73,7 +73,7 @@ In: Grainer, by way of vapoursynth-zip
 
 PCG: https://github.com/imneme/pcg-c (under the MIT License or the Apache License 2.0)
 Copyright (c) 2014-2017 Melissa O'Neill and PCG Project contributors
-In: Grainer, by way of vs-noise
+In: AddNoise, Grainer, by way of vs-noise
 
 Each of them is under these terms:
 
@@ -166,7 +166,7 @@ vs-noise: https://github.com/wwww-wwww/vs-noise
 Copyright (c) 2002 Tom Barry.  All rights reserved.
 By w. A fork of AddNoise by HolyWu, after AddGrain by Tom Barry, Foxyshadis, Firesledge,
 and LaTo INV.
-In: Grainer
+In: AddNoise, Grainer
 
 Version 3:
 
@@ -184,7 +184,7 @@ License, version 3: see LICENSE.
 
 libplacebo: https://github.com/haasn/libplacebo
 By haasn. The files used have no copyright line.
-In: Deband, Grainer
+In: AddNoise, Deband, Grainer
 
 vs-placebo: https://github.com/Lypheo/vs-placebo
 By Lypheo. The files used have no copyright line.

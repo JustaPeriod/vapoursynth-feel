@@ -16,7 +16,7 @@ pip install vapoursynth-feel[jetpack] --extra-index-url https://jaded-encoding-t
 - **MVUtensils:** [feel_degrain](functions/feel_degrain.md), [Super](filters/super.md), [Analyse](filters/analyse.md), [AnalyseMany](filters/analysemany.md), [Recalculate](filters/recalculate.md), [Degrain](filters/degrain.md), [Compensate](filters/compensate.md)
 - **Interpolation:** [EEDI3](filters/eedi3.md), [NNEDI3](filters/nnedi3.md)
 - **Antialiasing:** [BasedAA](filters/basedaa.md), [EEDI3AA](filters/eedi3aa.md), [feel_aa](functions/feel_aa.md)
-- **Debanding:** [Deband](filters/deband.md), [DebandDetailMask](filters/debanddetailmask.md), [Grainer](filters/grainer.md)
+- **Debanding:** [AddNoise](filters/addnoise.md), [Deband](filters/deband.md), [DebandDetailMask](filters/debanddetailmask.md), [Grainer](filters/grainer.md)
 - **Cleanup:** [DCTFilter](filters/dctfilter.md), [Deblock](filters/deblock.md), [DeblockQED](filters/deblockqed.md), [DehaloAlpha](filters/dehaloalpha.md), [EdgeCleaner](filters/edgecleaner.md), [FineDehalo](filters/finedehalo.md), [HQDering](filters/hqdering.md)
 - **Sharpening:** [AWarp](filters/awarp.md), [AWarpSharp](filters/awarpsharp.md), [ContraSharp](filters/contrasharp.md), [FineSharp](filters/finesharp.md), [Unsharpen](filters/unsharpen.md)
 - **Blurring:** [Bilateral](filters/bilateral.md), [GaussBlur](filters/gaussblur.md)

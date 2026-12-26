@@ -774,6 +774,8 @@ PLUGINS = {
     "dctf": Plugin("dctf"),
     # Hysteresis' oracle, on the CPU.
     "hysteresis": Plugin("hysteresis"),
+    # AddNoise's oracle, on the CPU.
+    "noise": Plugin("noise"),
     # Compensate's oracle, on the CPU.
     "mvu": Plugin("mvu"),
     # Repair's oracle: zsmooth's CPU Repair.
@@ -1346,6 +1348,14 @@ def _compensate_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> di
     }
 
 
+def _addnoise_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
+    arg = f"var={ns.addnoise_var}, type={ns.addnoise_type}"
+    return {
+        "vsfeel": f"core.vsfeel.AddNoise({clip}, {arg})",
+        "noise": f"core.noise.Add({clip}, {arg})",
+    }
+
+
 def _dctfilter_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[str, str]:
     # deblock_qed's factors. Others take as long.
     return {
@@ -1691,6 +1701,15 @@ FILTERS: dict[str, FilterSpec] = {
         build=_compensate_build,
         input="depth(clip, 16)",
         synth_format="vs.YUV420P16",
+        gpu_plugins=frozenset({"vsfeel"}),
+    ),
+    "addnoise": FilterSpec(
+        title="AddNoise",
+        args=[
+            Arg("var", "addnoise_var", float, 1.0, "strength"),
+            Arg("type", "addnoise_type", int, 0, "kind of noise (0-4)"),
+        ],
+        build=_addnoise_build,
         gpu_plugins=frozenset({"vsfeel"}),
     ),
     "dctfilter": FilterSpec(

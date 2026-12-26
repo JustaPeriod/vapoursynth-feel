@@ -71,6 +71,7 @@ CLIP_SHA256 = "b402bc5f79c3d09f9b8bd058d27280b0b1eb5527987156e07983739ac7b60ef5"
 # The filters and what they are compared with: the fastest plugin that does the same work, on
 # the GPU where there is one.
 FILTERS = {
+    "addnoise": "noise",
     "bilateral": "vszip",
     "bm3d": "vszip",
     "compensate": "mvu",
@@ -86,8 +87,9 @@ FILTERS = {
     "repair": "zsmooth",
     "wnnm": "nss_vk",
 }
-ON_CPU = ("hysteresis", "mvu", "zsmooth")
+ON_CPU = ("hysteresis", "mvu", "noise", "zsmooth")
 NOT_TAKEN = {  # formats that the reference of a filter doesn't support
+    "addnoise": ("f16",),
     "bm3d": ("u16", "f16"),
     "compensate": ("f16",),
     "dfttest": ("f16",),
@@ -97,6 +99,7 @@ NOT_TAKEN = {  # formats that the reference of a filter doesn't support
 PACKAGES = {  # else vapoursynth-<name>
     "dctf": "vapoursynth-dctfilter",
     "mvu": "vapoursynth-mvutensils",
+    "noise": "vsnoise",
     "nss_vk": "vapoursynth-nssfactory",
     "vs-jetpack": "vsjetpack",
 }
@@ -105,6 +108,7 @@ ARGS = {"bilateral": "fast=1"}  # the counterpart of vszip's, see _bilateral_bui
 REQUESTS = {"compensate": 24, "repair": 8}
 # Arguments the calls pass that are the defaults anyway, so the hover text leaves them out.
 DEFAULTS = {
+    "addnoise": "var=1.0, type=0",
     "bilateral": "sigma_spatial=3.0, sigma_color=0.02",
     "bm3d": "bm_range=9, ps_range=4, block_step=8",
     "deband": "threshold=3.0, radius=16.0",

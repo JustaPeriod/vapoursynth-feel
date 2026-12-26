@@ -596,7 +596,8 @@ def test_benchmark_page_measures(monkeypatch, tmp_path, page, name):
         page.measure(name, [])
         rows = page.names()
         chains = {*rows["Equivalents to vs-jetpack"], *rows["Functions"]}
-        assert set(asked) == {"compensate", "hysteresis", "repair"} | chains - {"Grainer, placebo"}
+        on_cpu = {"addnoise", "compensate", "hysteresis", "repair"}
+        assert set(asked) == on_cpu | chains - {"Grainer, placebo"}
         assert (asked["repair"], asked["Unsharpen"]) == (["zsmooth"], ["vs-jetpack"])
     else:
         with pytest.raises(SystemExit, match=r"failed: WNNM \(u16\)"):

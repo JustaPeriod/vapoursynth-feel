@@ -376,6 +376,7 @@ hide:
 
     | Filter | Reference | u16 | f16 | f32 |
     |---|---|---:|---:|---:|
+    | [AddNoise](filters/addnoise.md "core.vsfeel.AddNoise(clip)") | <span title="core.noise.Add(clip)">noise*</span> | <code>17438 / ---   (0.00x)</code> | <code>17491 / ---     (0.00x)</code> | <code>10114 / ---    (0.00x)</code> |
     | [Bilateral](filters/bilateral.md "core.vsfeel.Bilateral(clip, fast=1)") | <span title="core.vszip.BilateralDirect(clip)">vszip 25.0</span> | <code> 2381 / 1475  (1.61x)</code> | <code> 2175 / 1396    (1.56x)</code> | <code> 2426 / 1581   (1.53x)</code> |
     | [BM3D](filters/bm3d.md "core.vsfeel.BM3D(clip, sigma=0.7, radius=2)") | <span title="core.vszip.BM3D(clip, sigma=0.7, radius=2)">vszip 25.0</span> | <code>  606 / ---   (0.00x)</code> | <code>  645 / ---     (0.00x)</code> | <code>  623 / 550    (1.13x)</code> |
     | [DCTFilter](filters/dctfilter.md "core.vsfeel.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])") | <span title="core.dctf.DCTFilter(clip, factors=[1, 1, 0, 0, 0, 0, 0, 0])">dctf 4.0</span> | <code>23674 / 20207 (1.17x)</code> | <code>22742 / 17937   (1.27x)</code> | <code>12636 / 10590  (1.19x)</code> |

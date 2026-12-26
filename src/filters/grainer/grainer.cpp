@@ -40,6 +40,8 @@ constexpr int kMaxRadius = 15;
 constexpr int kSites = 9; // scaling tables down, see GrainerPlane
 constexpr int kSitesPerWord = 6;
 constexpr int kMaxSeeds = 256;
+constexpr double kMaxStrength = 65535.0;
+constexpr double kMinSize = 0.01;
 
 enum GrainType {
     kSource = -2, // the plane of the clip, for neutral_out
@@ -106,6 +108,7 @@ struct GrainerPlane {
 };
 
 struct GrainerData {
+    const char * name {}; // Grainer or AddNoise
     VSNode * node {};
     const VSVideoInfo * vi {};
     std::array<GrainerPlane, 3> planes {};
@@ -282,6 +285,29 @@ static std::vector<AliasColumn> poisson_columns(double mean) {
     return columns;
 }
 
+// Alias tables of photon counts for AddNoise's poisson, see `poisson` in noise.glsl. In
+// front are the place and the number of columns of each.
+static void add_photon_tables(std::vector<uint32_t> & table, double variance,
+                              int bits) {
+    size_t entry = table.size();
+    table.resize(entry + 2 * 512);
+    for (int i = 0; i < 512; ++i, entry += 2) {
+        const bool upper = i < 256;
+        if (!upper && i % (1 << (16 - bits)) != 0) {
+            continue; // the clip has no such values
+        }
+        const auto columns =
+            poisson_columns(upper ? i * variance : (i - 256) * variance / 256);
+        table[entry] = static_cast<uint32_t>(table.size());
+        table[entry + 1] = static_cast<uint32_t>(columns.size());
+        for (const AliasColumn & column : columns) {
+            table.insert(table.end(),
+                         { column.limit, static_cast<uint32_t>(column.own),
+                           static_cast<uint32_t>(column.other) });
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Frame processing
 // ---------------------------------------------------------------------------
@@ -346,7 +372,7 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
     VSFrame * dst = nullptr;
     VSGPUExecContext * ctx = nullptr;
     const VSFrame * src =
-        vsfeel_get_frame(vsapi, n, d->node, frameCtx, "Grainer",
+        vsfeel_get_frame(vsapi, n, d->node, frameCtx, d->name,
                          "the source frame could not be fetched", d->gpu.get());
     if (!src) {
         return nullptr;
@@ -355,8 +381,8 @@ static const VSFrame * VS_CC GrainerGetFrame(int n, int activationReason,
         if (ctx) {
             d->gpu->api->gpuExecAbandon(ctx);
         }
-        vsfeel_trace_error("Grainer", n, message, d->gpu.get());
-        vsapi->setFilterError(("Grainer: " + message).c_str(), frameCtx);
+        vsfeel_trace_error(d->name, n, message, d->gpu.get());
+        vsapi->setFilterError((d->name + ": "s + message).c_str(), frameCtx);
         vsapi->freeFrame(dst);
         vsapi->freeFrame(src);
         return nullptr;
@@ -580,17 +606,18 @@ static void VS_CC GrainerFree(void * instanceData,
     delete d;
 }
 
-static void VS_CC GrainerCreate(const VSMap * in, VSMap * out,
-                                [[maybe_unused]] void * userData, VSCore * core,
-                                const VSAPI * vsapi) {
+// Grainer, or with `add_noise` AddNoise, whose arguments `in` has as Grainer's.
+static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
+                   const VSAPI * vsapi) {
 
     auto d { std::make_unique<GrainerData>() };
+    d->name = add_noise ? "AddNoise" : "Grainer";
     d->node = vsapi->mapGetNode(in, "clip", 0, nullptr);
     d->vi = vsapi->getVideoInfo(d->node);
 
     auto set_error = [&](const std::string & error_message) {
-        vsfeel_trace_error("Grainer", -1, error_message, d->gpu.get());
-        vsapi->mapSetError(out, ("Grainer: " + error_message).c_str());
+        vsfeel_trace_error(d->name, -1, error_message, d->gpu.get());
+        vsapi->mapSetError(out, (d->name + ": "s + error_message).c_str());
         vsapi->freeNode(d->node);
     };
 
@@ -637,8 +664,8 @@ static void VS_CC GrainerCreate(const VSMap * in, VSMap * out,
         return error ? fallback : v;
     };
     constexpr double huge = 1e6;
-    auto strength = get_floats("strength", 3, 0.0, 65535.0);
-    auto size = get_floats("size", 2, 0.01, huge);
+    auto strength = get_floats("strength", 3, 0.0, kMaxStrength);
+    auto size = get_floats("size", 2, kMinSize, huge);
     auto scale = get_floats("scale", 2, 1.0, huge);
     const auto temporal = get_floats("temporal", 2, 0.0, kMaxRadius);
     const auto edges = get_floats("protect_edges", 6, -huge, huge);
@@ -837,6 +864,7 @@ static void VS_CC GrainerCreate(const VSMap * in, VSMap * out,
     const int radius = weight == 0.0 || (fixed && !d->scaled) ? 0 : reach;
     d->first_frame = radius == 0 ? reach : 0;
     d->more_frames = 2 * radius;
+    std::array<int32_t, 2> photons_at { -1, -1 };
 
     for (int p = 0; p < fmt.numPlanes; ++p) {
         GrainerPlane & plane = d->planes[p];
@@ -892,7 +920,16 @@ static void VS_CC GrainerCreate(const VSMap * in, VSMap * out,
                              static_cast<float>(edges[at + 1]) };
         }
 
-        if (type == kPoisson) {
+        if (type == kPoisson && add_noise) {
+            // Planes of the same strength share their tables.
+            int32_t & at = photons_at[yuv && p > 0 ? 1 : 0];
+            if (at < 0) {
+                at = place();
+                add_photon_tables(table, plan.variance, spec.bits);
+            }
+            spec.data_at = at;
+            spec.strength = (whole ? unit : 256.0f) / plan.variance;
+        } else if (type == kPoisson) {
             // The grain is what a photon count makes of neutral grey.
             const double photon = 1.0 / plan.variance;
             const float step = unit / plan.variance;
@@ -916,6 +953,8 @@ static void VS_CC GrainerCreate(const VSMap * in, VSMap * out,
                 table.insert(table.end(), { column.limit, value(column.own),
                                             value(column.other) });
             }
+        }
+        if (type == kPoisson) {
             uint64_t key =
                 static_cast<uint64_t>(static_cast<uint32_t>(user_seed)) * 3 +
                 static_cast<uint64_t>(p);
@@ -1177,27 +1216,30 @@ static void VS_CC GrainerCreate(const VSMap * in, VSMap * out,
                                    .shared_bytes = 8 };
     constexpr GpuWorkgroup average { .x = kAverageColumns, .shared_bytes = 8 };
     constexpr GpuWorkgroup tiles { .x = 256, .shared_bytes = 31384 };
-    const std::array<std::array<Kernel, 3>, 4> all_kernels {
-        std::array<Kernel, 3> {
+    const std::array<std::array<Kernel, 4>, 4> all_kernels {
+        std::array<Kernel, 4> {
             { { grainer_u8_spv, grainer_u8_spv_size, plain },
               { grainer_u8_scaled_spv, grainer_u8_scaled_spv_size, tiles },
-              { grainer_u8_average_spv, grainer_u8_average_spv_size,
-                average } } },
-        std::array<Kernel, 3> {
+              { grainer_u8_average_spv, grainer_u8_average_spv_size, average },
+              { grainer_u8_add_spv, grainer_u8_add_spv_size, plain } } },
+        std::array<Kernel, 4> {
             { { grainer_u16_spv, grainer_u16_spv_size, plain },
               { grainer_u16_scaled_spv, grainer_u16_scaled_spv_size, tiles },
               { grainer_u16_average_spv, grainer_u16_average_spv_size,
-                average } } },
-        std::array<Kernel, 3> {
+                average },
+              { grainer_u16_add_spv, grainer_u16_add_spv_size, plain } } },
+        std::array<Kernel, 4> {
             { { grainer_f16_spv, grainer_f16_spv_size, plain },
               { grainer_f16_scaled_spv, grainer_f16_scaled_spv_size, tiles },
               { grainer_f16_average_spv, grainer_f16_average_spv_size,
-                average } } },
-        std::array<Kernel, 3> {
+                average },
+              { grainer_f16_add_spv, grainer_f16_add_spv_size, plain } } },
+        std::array<Kernel, 4> {
             { { grainer_f32_spv, grainer_f32_spv_size, plain },
               { grainer_f32_scaled_spv, grainer_f32_scaled_spv_size, tiles },
               { grainer_f32_average_spv, grainer_f32_average_spv_size,
-                average } } }
+                average },
+              { grainer_f32_add_spv, grainer_f32_add_spv_size, plain } } }
     };
     const auto & kernels = all_kernels[bits == 8    ? 0
                                        : whole      ? 1
@@ -1219,7 +1261,9 @@ static void VS_CC GrainerCreate(const VSMap * in, VSMap * out,
         if (!plane.process) {
             continue;
         }
-        const Kernel & kernel = kernels[plane.spec.axes[0] != kNoAxis ? 1 : 0];
+        const Kernel & kernel = kernels[add_noise                       ? 3
+                                        : plane.spec.axes[0] != kNoAxis ? 1
+                                                                        : 0];
         add(kernel, plane.spec, plane.last);
         if (plane.spec.level) {
             GrainerSpec sums = plane.spec;
@@ -1257,18 +1301,99 @@ static void VS_CC GrainerCreate(const VSMap * in, VSMap * out,
                         : rpStrictSpatial
     };
     VSNode * result = vsapi->createVideoFilterEx2(
-        "Grainer", data->vi, GrainerGetFrame, GrainerFree, fmParallel,
+        data->name, data->vi, GrainerGetFrame, GrainerFree, fmParallel,
         ffGPUOutput, &dependency, 1, data, core);
     if (result == nullptr) {
         // The core returns nullptr without running the free callback when the
         // node constructor throws, so release the instance through it here.
-        vsfeel_trace_error("Grainer", -1, "filter creation failed",
+        vsfeel_trace_error(data->name, -1, "filter creation failed",
                            data->gpu.get());
+        vsapi->mapSetError(out,
+                           (data->name + ": filter creation failed"s).c_str());
         GrainerFree(data, core, vsapi);
-        vsapi->mapSetError(out, "Grainer: filter creation failed");
         return;
     }
     vsapi->mapConsumeNode(out, "clip", result, maAppend);
+}
+
+static void VS_CC GrainerCreate(const VSMap * in, VSMap * out,
+                                [[maybe_unused]] void * userData, VSCore * core,
+                                const VSAPI * vsapi) {
+    create(in, out, false, core, vsapi);
+}
+
+// vs-noise's Add: Grainer with everything off that comes after the noise.
+static void VS_CC AddNoiseCreate(const VSMap * in, VSMap * out,
+                                 [[maybe_unused]] void * userData,
+                                 VSCore * core, const VSAPI * vsapi) {
+    const auto get_float = [&](const char * name, double fallback) {
+        int error = 0;
+        const double v = vsapi->mapGetFloat(in, name, 0, &error);
+        return error ? fallback : v;
+    };
+    const auto get_int = [&](const char * name, int fallback) {
+        int error = 0;
+        const int v = vsapi->mapGetIntSaturated(in, name, 0, &error);
+        return error ? fallback : v;
+    };
+    VSNode * clip = vsapi->mapGetNode(in, "clip", 0, nullptr);
+    const VSVideoFormat & fmt = vsapi->getVideoInfo(clip)->format;
+    const double var = std::max(get_float("var", 1.0), 0.0);
+    const double uvar =
+        fmt.colorFamily == cfYUV ? std::max(get_float("uvar", 0.0), 0.0) : var;
+    const int type = get_int("type", kGauss);
+    const bool constant = get_int("constant", 0) != 0;
+    const int opt = get_int("opt", 0);
+
+    std::string problem;
+    if (type < kGauss || type > kPoisson) {
+        problem = "\"type\" must be 0, 1, 2, 3, or 4.";
+    } else if (opt < 0 || opt > 4) {
+        problem = "\"opt\" must be 0, 1, 2, 3, or 4.";
+    } else if (type == kPoisson && constant) {
+        problem = "\"constant\" does not work with type 4.";
+    }
+    for (const char * name : { "var", "uvar" }) {
+        if (get_float(name, 0.0) > kMaxStrength) {
+            problem = "\""s + name + "\" must be up to 65535.";
+        }
+    }
+    for (const char * name : { "xsize", "ysize" }) {
+        const double v = get_float(name, 2.0);
+        if (!(v >= kMinSize && v <= 1e6)) {
+            problem = "\""s + name + "\" must be from 0.01 to 1e+06.";
+        }
+    }
+    if (!problem.empty()) {
+        vsfeel_trace_error("AddNoise", -1, problem, nullptr);
+        vsapi->mapSetError(out, ("AddNoise: " + problem).c_str());
+        vsapi->freeNode(clip);
+        return;
+    }
+    if (var == 0.0 && uvar == 0.0) {
+        vsapi->mapConsumeNode(out, "clip", clip, maAppend);
+        return;
+    }
+
+    VSMap * args = vsapi->createMap();
+    vsapi->mapConsumeNode(args, "clip", clip, maAppend);
+    for (const double v : { var, uvar, uvar }) {
+        vsapi->mapSetFloat(args, "strength", v, maAppend);
+    }
+    for (const char * name : { "xsize", "ysize" }) {
+        vsapi->mapSetFloat(args, "size", get_float(name, 2.0), maAppend);
+    }
+    for (const char * name : { "hcorr", "vcorr" }) {
+        vsapi->mapSetFloat(args, name, get_float(name, 0.0), maAppend);
+    }
+    vsapi->mapSetData(args, "type", kTypeNames[type], -1, dtUtf8, maAppend);
+    vsapi->mapSetInt(args, "seed", get_int("seed", -1), maAppend);
+    vsapi->mapSetInt(args, "every", get_int("every", 1), maAppend);
+    vsapi->mapSetInt(args, "static", constant, maAppend);
+    vsapi->mapSetFloat(args, "protect_edges", 0.0, maAppend);
+    vsapi->mapSetInt(args, "protect_neutral_chroma", 0, maAppend);
+    create(args, out, true, core, vsapi);
+    vsapi->freeMap(args);
 }
 
 // ---------------------------------------------------------------------------
@@ -1298,4 +1423,20 @@ void vsfeel_register_grainer(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "vcorr:float:opt;"
                              "every:int:opt;",
                              "clip:vnode:gpu;", GrainerCreate, nullptr, plugin);
+    vspapi->registerFunction("AddNoise",
+                             "clip:vnode:gpu;"
+                             "var:float:opt;"
+                             "uvar:float:opt;"
+                             "type:int:opt;"
+                             "hcorr:float:opt;"
+                             "vcorr:float:opt;"
+                             "xsize:float:opt;"
+                             "ysize:float:opt;"
+                             "scale:float:opt;"
+                             "seed:int:opt;"
+                             "constant:int:opt;"
+                             "every:int:opt;"
+                             "opt:int:opt;",
+                             "clip:vnode:gpu;", AddNoiseCreate, nullptr,
+                             plugin);
 }

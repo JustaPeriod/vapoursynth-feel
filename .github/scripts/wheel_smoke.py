@@ -15,6 +15,7 @@ import vapoursynth as vs
 import vsfeel
 
 EXPECTED = {
+    "AddNoise",
     "Analyse",
     "AnalyseMany",
     "AWarp",

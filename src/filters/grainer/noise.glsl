@@ -4,7 +4,7 @@
 // GAUSS, PERLIN, SIMPLEX and FBM are vs-noise's, bit for bit: the table has the noise it
 // draws, the permutations it shuffles, and the coordinates divided by the size. What is
 // left are sums and products, which round the same everywhere if they are `precise`.
-// POISSON has its distribution, from an alias table. PLACEBO is libplacebo's.
+// POISSON has its distribution, from alias tables. PLACEBO is libplacebo's.
 // grainer.comp names the projects and their licences.
 
 const int SOURCE = -2; // no grain: the clip itself
@@ -109,9 +109,53 @@ float fbm(float x, float y, int p) {
 }
 
 #if defined(WHOLE)
-// What a sample can hold: vs-noise writes it on a clip of neutral grey.
+// What a sample can hold: vs-noise writes it on a clip of neutral grey. AddNoise adds it
+// to the clip itself.
 int held(int v) {
+#if defined(ADD_NOISE)
+    return v;
+#else
     return clamp(v, -NEUTRAL, PEAK - NEUTRAL);
+#endif
+}
+#endif
+
+// A value of an alias table, which has `count` columns, all as likely. A column has its
+// own value and its alias's.
+uint drawn(uint random, int start, uint count) {
+    uint column, rest;
+    umulExtended(random, count, column, rest);
+    const int i = start + 3 * int(column);
+    return table[rest < table[i] ? i + 1 : i + 2];
+}
+
+#if defined(ADD_NOISE)
+uint photons(uint random, int which) {
+    const int i = DATA_AT + 2 * which;
+    return drawn(random, int(table[i]), table[i + 1]);
+}
+
+// The clip's sample is the mean of its photon count. There are tables for its upper 8 bits
+// and for the 8 below, as the sum of two Poisson numbers is one too. STRENGTH is what a
+// photon is worth. Floats count in 16 bits, but stay as exact as they are.
+NUM poisson(uvec2 random, ivec2 at) {
+    const NUM source = NUM(src[at.y * pc.src_stride + at.x]);
+#if defined(WHOLE)
+    const int mean = min(source << (16 - BITS), 0xFFFF);
+#else
+    const int mean =
+        clamp(int(roundEven(source * 65280.0)) + (CHROMA ? 0x8000 : 0), 0, 0xFF00);
+#endif
+    uint count = photons(random.x, mean >> 8);
+    if (BITS > 8) {
+        count += photons(random.y, 256 + (mean & 0xFF));
+    }
+    precise const float v = float(count) * STRENGTH;
+#if defined(WHOLE)
+    return int(min(v, float(PEAK))) - source;
+#else
+    return (v - float(mean)) / 65280.0;
+#endif
 }
 #endif
 
@@ -130,16 +174,16 @@ NUM grain(ivec2 at, int frame) {
 #endif
     }
     if (TYPE == POISSON) {
-        // One of COUNT columns, all as likely, and its own value or its alias's.
-        uint column, rest;
-        umulExtended(pcg3d(uvec3(at, turn) + uvec3(KEY_X, KEY_Y, KEY_Z)).x, uint(COUNT), column,
-                     rest);
-        const int i = DATA_AT + 3 * int(column);
-        const uint v = table[rest < table[i] ? i + 1 : i + 2];
+        const uvec3 random = pcg3d(uvec3(at, turn) + uvec3(KEY_X, KEY_Y, KEY_Z));
+#if defined(ADD_NOISE)
+        return poisson(random.xy, at);
+#else
+        const uint v = drawn(random.x, DATA_AT, uint(COUNT));
 #if defined(WHOLE)
         return int(v);
 #else
         return uintBitsToFloat(v);
+#endif
 #endif
     }
     if (TYPE == PLACEBO) {

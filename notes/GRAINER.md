@@ -4,6 +4,8 @@
 `type`, for 8 to 16-bit integer, f16 or f32. One pass per plane, and one more for a plane's
 average with `luma_scaling` or `norm_brightness`.
 
+`core.vsfeel.AddNoise` is vs-noise's `Add`: the noise alone, added to the clip. See its section below.
+
 | Type | Against the reference |
 |---|---|
 | gauss, perlin, simplex, fbm_simplex | the same samples, f32 within 1.5e-6 with the source added |
@@ -80,6 +82,24 @@ What differs on purpose:
 
 The noise of gauss needs the C library's logarithm. It was compared on Linux x86-64 only: elsewhere
 the last bits of f32 grain can differ.
+
+### AddNoise
+
+`AddNoiseCreate` turns the arguments into Grainer's, with everything off that comes after the
+noise. The kernel is Grainer's too, as a variant with `ADD_NOISE`, so that Grainer's own shaders
+keep the same instructions. It has two rules of its own:
+
+- **Noise is not cut off as on neutral grey.** At 9 to 15 bits it can be larger than half of the
+  range, and vs-noise only clamps the sum.
+- **poisson has the sample itself as the mean of its photon count.** One table per 16-bit value
+  would be far too much. The sum of two Poisson numbers is one again, so a sample draws twice: for
+  its upper 8 bits and for the 8 below, from 256 alias tables each. That is exact. All tables of a
+  plane take 5 MB with `var=60`, and grow with the root of `var`.
+
+Floats get what a 16-bit clip would, added to their own value: below 0 none, above 1 as much as
+white. `every` counts for poisson as well, which vs-noise ignores. `var` ends at 65535, `xsize` and
+`ysize` start at 0.01, and `every` at 1: vs-noise takes anything, and reads behind its tables or
+divides by 0. A negative `var` is 0. In vs-noise it still moves the draws for the chroma of gauss.
 
 ### Poisson statistics
 
