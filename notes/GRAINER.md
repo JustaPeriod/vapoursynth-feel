@@ -36,6 +36,18 @@ to be drawn in turn.
 - **Scaling happens within a group**: it makes the part of the layer that its tile of 39x39 needs,
   up to 49x49 samples, and scales it in shared memory with zimg's tables, in zimg's order of the
   axes, rounding after each step. A lane keeps one column of a step, and with it its weights.
+- **A `scale` below 1 has a kernel of its own**, `SHRUNK`, so that the one for larger scales keeps
+  its instructions. Lanczos reads up to 6 / `scale` samples of the layer for one of the clip. The
+  shared memory is the same 31 KB, and `fit_tile` takes the largest tile that fits: 31x31 at 0.5
+  and 15x15 at 0.25, or 27x27 and 14x14 with `temporal`. It serves mixed axes too: where one goes
+  up in two passes, the other goes down in two.
+- **0.25 is where `scale` ends.** vs-jetpack has no limit there: it scales down in one pass, whatever
+  the ratio. Here a sample at 0.25 takes 29 samples of grain, 16 for its share of the layer and
+  the rest for the overlap of the tiles. What is left of gauss has 22% of its deviation. Its noise
+  takes up to 330 MB with 2160p 4:2:0 at 16 bits, and 1.3 GB as f32.
+- **A pass that shrinks goes out in parts** if it makes more than 2^24 samples of grain per compute
+  unit, some rows of tiles at a time. Drivers reset a GPU after 2 s in one submission, and
+  fbm_simplex over 31 frames at 0.25 would take longer than that at 2160p.
 - **Every frame of `temporal` is made again** instead of being kept. Even simplex costs less than
   a plane in memory would.
 - **Whole samples round after each step** as the core's filters and akarin do.
@@ -129,11 +141,22 @@ within 2.4 standard errors of 0, and the spectrum is flat.
   sample, runs at 1.5x of vs-noise beside an RTX 5090 (16 threads of a Core Ultra 9 285K) and at
   1.8x beside an RTX 5070 Ti (18 of a Core Ultra 7 265KF), placebo there at 5x. An RTX 3060 with a
   slow link to the host gets 0.4x with gauss, although vs-noise had only 10 of 64 threads there.
-- The longest submission is fbm_simplex over 31 frames at 8K: under 180 ms on an RTX 3060.
+- The longest submission without shrinking is fbm_simplex over 31 frames at 8K: under 180 ms on an
+  RTX 3060.
+- **A `scale` below 1 costs what its layer has more in samples, and the overlap of the tiles.** ms per
+  frame, 1080p GRAY16 in VRAM on the Radeon 8060S, best of three runs with the frames requested at
+  once:
+
+  | `scale` | 1 | 0.75 | 0.5 | 0.35 | 0.25 |
+  |---|---:|---:|---:|---:|---:|
+  | gauss | 0.14 | 0.21 | 0.34 | 0.68 | 1.36 |
+  | fbm_simplex | 0.24 | | 1.98 | | 10.5 |
+  | fbm_simplex, `temporal` over 31 frames | 5.5 | | 64 | 157 | 310 |
 
 ## Historical
 
 - **2026-12-24 — first version.**
+- **2026-12-26 — `scale` below 1.** The other kernels keep their instructions, no perf change.
 
 ## Open work
 

@@ -51,9 +51,12 @@ core.vsfeel.Grainer(
 - ### `seed`
     (int, default: -1): Starting number for the random pattern; change it to get a different pattern. Ignored by `placebo`.
 - ### `scale`
-    (float[], default: 1, range: >= 1): Makes grain coarser by generating it smaller and upscaling it, as one value or `[width, height]`.
+    (float[], default: 1, range: >= 0.25): Changes the size of the grain, as one value or `[width, height]`:
+
+    - Above `1`, the grain is made on a smaller picture and scaled up to the clip, which makes it coarser.
+    - Below `1`, the grain is made on a larger picture and scaled down, which makes it weaker: at `0.5`, `gauss` is about half as strong. The blobs of `perlin`, `simplex`, and `fbm_simplex` get smaller, too. To make up for the weaker grain, raise `strength` (with `poisson`, lower it). Lower values of `scale` take longer.
 - ### `sharp`
-    (float, optional): Bicubic sharpness for upscaling the grain when `scale` is above `1`; by default, Lanczos is used instead.
+    (float, optional): Scales the grain with a bicubic filter of this sharpness when `scale` isn't `1`, both up and down; by default, Lanczos is used instead. It replaces `scaler=GrainFactoryBicubic(sharp)` from vs-jetpack and uses the same numbers: `50` is Catmull-Rom, and higher values are sharper.
 - ### `temporal`
     (float[], default: `[0, 0]`): Blends grain across neighboring frames so it shimmers less, given as `[weight (0..1), radius (0..15)]`.
 - ### `protect_edges`, `protect_edges_blend`
@@ -84,6 +87,9 @@ To add only the noise of vs-noise, without these options, use [AddNoise](addnois
 grained = core.vsfeel.Grainer(clip, [3, 1], scale=1.5, temporal=[0.3, 2])
 
 grained = core.vsfeel.Grainer(clip, 1.5, type="simplex", size=2.5)
+
+# Coarser across, finer down
+grained = core.vsfeel.Grainer(clip, 4, type="perlin", scale=[1.5, 0.75])
 ```
 
 ## Instead of vs-jetpack's Grainer

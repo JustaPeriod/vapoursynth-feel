@@ -125,6 +125,9 @@ layout(push_constant) uniform PushConstants {
     int luma_width, luma_height;
     float site_x, site_y; // of a chroma sample, in luma samples
     uint sites[6]; // for each frame of grain 5 bits: which table across, and which down
+#if defined(SHRUNK)
+    int first_row; // of tiles, as a large frame goes out in parts
+#endif
 } pc;
 
 layout(std430, binding = 0) restrict readonly buffer SrcBuf { IO_TYPE src[]; };
@@ -519,7 +522,11 @@ void scale(int step, int entries, ivec2 from, ivec2 to, ivec2 end, int source, i
 }
 
 void main() {
+#if defined(SHRUNK)
+    const ivec2 start = (ivec2(gl_WorkGroupID.xy) + ivec2(0, pc.first_row)) * TILE;
+#else
     const ivec2 start = ivec2(gl_WorkGroupID.xy) * TILE;
+#endif
     ivec2 from[5], end[5]; // of the samples before each step
     from[4] = start;
     end[4] = min(start + TILE, ivec2(WIDTH, HEIGHT));
