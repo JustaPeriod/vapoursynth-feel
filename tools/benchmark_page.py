@@ -101,7 +101,8 @@ PACKAGES = {  # else vapoursynth-<name>
     "vs-jetpack": "vsjetpack",
 }
 ARGS = {"bilateral": "fast=1"}  # the counterpart of vszip's, see _bilateral_build
-REQUESTS = {"repair": 8}  # frames in flight, else 16: zsmooth gets slower with more
+# Frames in flight, else 16: zsmooth gets slower with more, and MVUtensils faster.
+REQUESTS = {"compensate": 24, "repair": 8}
 # Arguments the calls pass that are the defaults anyway, so the hover text leaves them out.
 DEFAULTS = {
     "bilateral": "sigma_spatial=3.0, sigma_color=0.02",
