@@ -1,12 +1,10 @@
 # Model
 
-Runs the neural networks of [ArtCNN](https://github.com/Artoriuz/ArtCNN) by Artoriuz from their ONNX files, with ideas for its speed from [ArtHIP](https://github.com/TheFeelTrain/ArtHIP).
+Runs the [ArtCNN](https://github.com/Artoriuz/ArtCNN) neural networks by Artoriuz from their ONNX files, with performance ideas from [ArtHIP](https://github.com/TheFeelTrain/ArtHIP).
 
-ArtCNN doubles the size of anime, or repairs its color planes or JPEG damage at the same size. Model works like the plugins of [vs-mlrt](https://github.com/AmusementClub/vs-mlrt), so [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) can use it for its `ArtCNN` scalers. A new network works as soon as its file is there, if it is built like the others. It needs no other runtime.
+ArtCNN doubles the size of anime, or repairs chroma (color planes) and JPEG damage at the original size. Model works like a [vs-mlrt](https://github.com/AmusementClub/vs-mlrt) plugin, so [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) can use it for its `ArtCNN` scalers without a separate runtime. New ONNX files work right away if they use the same layout.
 
-`R8F64` runs at about 8 fps at 1080p on an RTX 5070 Ti Laptop, and `R16F96` at about a fifth of that. `C4F32` (about 135 fps) and `C4F16` (about 325 fps) are many times faster. See [Performance](../performance.md) for other cards.
-
-With an NVIDIA card, TensorRT is still faster for `R8F64`.
+At 1080p on an RTX 5070 Ti Laptop, `R8F64` runs at about 8 fps and `R16F96` at about a fifth of that, while `C4F32` (about 135 fps) and `C4F16` (about 325 fps) are much faster. On NVIDIA cards, TensorRT is faster for `C4F32` and `R8F64`, and for `C4F16` on most cards. See [Performance](../performance.md) for other cards and a comparison with TensorRT and MIGraphX.
 
 ## With vs-jetpack
 
@@ -21,11 +19,11 @@ from vstools import depth
 
 doubled = ArtCNN.R8F64(backend=vsfeel.Backend.VSFEEL).supersample(depth(clip, 32))
 
-# The upscaler in feel_aa
+# As the upscaler in feel_aa
 aa = vsfeel.feel_aa(depth(clip, 32), supersampler=ArtCNN.C4F32(backend=vsfeel.Backend.VSFEEL))
 ```
 
-vs-jetpack finds the file, converts the clip, and takes float clips only. Some of its steps run on the CPU, so the result is a CPU clip for a CPU clip.
+vs-jetpack finds the model file and converts the clip for you, but accepts float clips only. A GPU clip returns a GPU clip. Because some of vs-jetpack's steps run on the CPU, a CPU clip returns a CPU clip.
 
 ## On its own
 
@@ -50,13 +48,13 @@ core.vsfeel.Model(
     | `R8F64_Chroma`, `R8F64_Chroma_DN` | YUV 4:4:4 | The same clip with new U and V planes |
     | `R8F64_JPEG420`, `R8F64_JPEG444` | RGB (or YUV 4:4:4, for a network that was trained on it) | The same format |
 
-    **Float clips go to the network as they are, with 0 to 1 in every plane.** That includes U and V, which are -0.5 to 0.5 in VapourSynth and in the other filters here: add 0.5 before and subtract it after. vs-jetpack does that itself. 16-bit integer clips need nothing: they are converted by their `_Range` property (`1` = full range, `0` or absent = limited range, except in RGB, where absent means full).
+    **Float clips go to the network unchanged, expecting 0 to 1 in every plane.** That includes U and V, which run from -0.5 to 0.5 in VapourSynth and the other filters here, so add 0.5 before and subtract 0.5 after (vs-jetpack does this automatically). 16-bit integer clips need no adjustment: they are converted using `_Range` (`1` = full range, `0` or absent = limited range, except in RGB where absent means full).
 - ### `network_path`
-    (string): The ONNX file. It has to be one of ArtCNN's two layouts: 3x3 convolutions with ReLU, or in residual blocks with SiLU, 16, 32, 64, or 96 channels wide. Other networks, such as Waifu2x and DPIR, give an error that says what is in the way.
+    (string): Path to the ONNX file. It must use one of ArtCNN's two layouts (3x3 convolutions with ReLU, or residual blocks with SiLU) at 16, 32, 64, or 96 channels. Unsupported networks such as Waifu2x and DPIR return an error explaining what does not match.
 - ### `overlap`, `tilesize`
-    (int[], defaults: 0, the whole frame): Accepted for vs-mlrt's sake, as width and height. They change nothing, because the frame is always processed in strips that fit together without seams. The picture is that of the whole frame, where a backend that uses tiles differs along their edges. The strips also keep memory use low, so tiles aren't needed for that.
+    (int[], defaults: 0, full frame): Accepted as width and height for vs-mlrt compatibility, but ignored. Frames are always processed in seamless strips that match whole-frame output (unlike tiled backends, which can differ along tile edges) while keeping memory use low.
 - ### `flexible_output_prop`
-    (string): Return each output plane as a gray frame in the frame properties `<name>0`, `<name>1`, and so on, for `std.PropToClip`. The function then returns `clip` and `num_planes`. vs-jetpack uses it for the chroma networks.
+    (string, optional): Store each output plane as a gray frame in the frame properties `<name>0`, `<name>1`, and so on, for `std.PropToClip`. The function then returns a dict with `clip` and `num_planes`. Used by vs-jetpack for the chroma networks.
 
 ### Examples
 
@@ -70,8 +68,8 @@ y_2x = core.vsfeel.Model(y, get_model_path("ArtCNN", "ArtCNN_C4F32"))
 chroma_2x = core.resize.Spline36(clip16, y_2x.width, y_2x.height)
 upscaled = core.std.ShufflePlanes([core.std.GPUDownload(y_2x), chroma_2x], [0, 1, 2], vs.YUV)
 
-# 1x chroma refinement on a 16-bit YUV 4:4:4 clip (the chroma networks expect
-# bilinear-upsampled BT.709 4:2:0 chroma)
+# 1x chroma refinement of a YUV 4:2:0 clip (the chroma networks expect BT.709
+# chroma that was upsampled bilinearly to 4:4:4)
 yuv444 = core.resize.Bilinear(clip, format=vs.YUV444P16)
 refined = core.vsfeel.Model(yuv444, get_model_path("ArtCNN", "ArtCNN_R8F64_Chroma"))
 ```

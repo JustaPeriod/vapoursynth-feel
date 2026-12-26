@@ -782,8 +782,12 @@ PLUGINS = {
     "mvu": Plugin("mvu"),
     # Repair's oracle: zsmooth's CPU Repair.
     "zsmooth": Plugin("zsmooth"),
-    # ArtCNN's oracle: ncnn, as vs-jetpack runs it by default.
-    "ncnn": Plugin("ncnn", loader="import vsscale"),
+    # ArtCNN's oracles, through vs-jetpack: TensorRT with 2 and 4 streams, TensorRT-RTX and
+    # MIGraphX.
+    "trt2": Plugin("trt"),
+    "trt4": Plugin("trt"),
+    "trt_rtx": Plugin("trt_rtx"),
+    "migx": Plugin("migx"),
 }
 
 
@@ -1392,9 +1396,19 @@ def _artcnn_build(ns: argparse.Namespace, clip: str, spec: FilterSpec) -> dict[s
             f"--artcnn-args: unsupported model {model!r} "
             f"(luma models only: {', '.join(sorted(_ARTCNN_LUMA_MODELS))})"
         )
+
+    def call(backend: str, clip: str = clip) -> str:
+        return f"vsscale.ArtCNN.{model}(backend=vsscale.Backend.{backend}).supersample({clip})"
+
+    # They all convert the model to half floats. How many streams of TensorRT are the fastest
+    # depends on the GPU. MIGraphX returns some wrong frames with two streams, so it gets two
+    # filters instead.
     return {
         "vsfeel": f"core.vsfeel.Model({clip}, vsscale.get_model_path('ArtCNN', 'ArtCNN_{model}'))",
-        "ncnn": f"vsscale.ArtCNN.{model}(backend=vsscale.Backend.NCNN).supersample({clip})",
+        "trt2": call("TRT(num_streams=2)"),
+        "trt4": call("TRT(num_streams=4)"),
+        "trt_rtx": call("TRT_RTX(num_streams=3)"),
+        "migx": f"core.std.Interleave([{call('MIGX()', f'{clip}[i::2]')} for i in range(2)])",
     }
 
 
@@ -1407,8 +1421,9 @@ FILTERS: dict[str, FilterSpec] = {
         build=_artcnn_build,
         input="depth(get_y(clip), 16)",
         synth_format="vs.GRAY16",
-        # ncnn runs on the GPU but takes its frames from RAM.
-        gpu_plugins=frozenset({"vsfeel"}),
+        # The others run on the GPU, too, but take their frames from RAM and return them there.
+        # So does vsfeel here, for a fair comparison. That needs --download as well.
+        gpu_plugins=frozenset(),
     ),
     "bm3d": FilterSpec(
         title="BM3D",
@@ -1841,14 +1856,14 @@ def _available_plugins() -> frozenset[str]:
     global _AVAILABLE_PLUGINS
     if _AVAILABLE_PLUGINS is not None:
         return _AVAILABLE_PLUGINS
-    names = sorted(PLUGINS)
+    names = {key: PLUGINS[key].name for key in sorted(PLUGINS)}
     with tempfile.TemporaryDirectory() as tmp:
         found_path = Path(tmp) / "plugins.txt"
         probe = Path(tmp) / "plugins.py"
         probe.write_text(
             "import vapoursynth as vs\n"
             "core = vs.core\n"
-            f"found = [n for n in {names!r} if hasattr(core, n)]\n"
+            f"found = [key for key, name in {names!r}.items() if hasattr(core, name)]\n"
             f"with open({str(found_path)!r}, 'w') as fh:\n"
             "    fh.write('\\n'.join(found))\n"
             "core.std.BlankClip(format=vs.GRAY8, length=1).set_output()\n"

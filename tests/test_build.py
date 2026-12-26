@@ -284,8 +284,8 @@ def test_benchmark_synthetic_scripts_compile_and_eval(monkeypatch):
                 synth_format=spec.synth_format,
             )
             compile(vpy, f"<{name}/{plugin}>", "exec")
-            if chain.startswith("from ") or plugin == "ncnn":
-                continue  # reference arms import vsaa, which may be absent, or need ONNX models
+            if chain.startswith("from "):
+                continue  # reference arms import vsaa, which may be absent
             # The names the generated vpy prelude defines; the chain only ever
             # reads the clip and the vstools helpers applied to it.
             env = {
@@ -525,8 +525,9 @@ def _stub_measuring(monkeypatch, tmp_path, page, bench):
     monkeypatch.setattr(page, "DOCS", tmp_path)
     monkeypatch.setattr(page, "installed", lambda kind: "this one")
     names = {*page.FILTERS.values(), "vs-jetpack"}
+    names |= {*page.ARTCNN_REFERENCES}
     monkeypatch.setattr(page, "versions", lambda: {name: f"{name} 2" for name in names})
-    monkeypatch.setattr(page, "fetch_artcnn", lambda: None)
+    monkeypatch.setattr(page, "fetch_artcnn", lambda wanted: None)
     monkeypatch.setattr(page.B, "DEFAULT_CLIP", str(tmp_path / "clip.mkv"))
     monkeypatch.setattr(page, "CLIP_SHA256", hashlib.sha256(b"").hexdigest())
     monkeypatch.setattr(
@@ -672,40 +673,57 @@ def test_benchmark_page_fetches_artcnn(monkeypatch, tmp_path, page):
             (folder / f"ArtCNN_{model}.onnx").write_bytes(b"model")
 
     monkeypatch.setattr(page.subprocess, "run", download)
-    page.fetch_artcnn()
-    page.fetch_artcnn()
+    page.fetch_artcnn(["BM3D"])  # doesn't need them
+    assert not runs
+    page.fetch_artcnn(["BM3D", "ArtCNN, C4F16"])
+    page.fetch_artcnn([])
     assert runs == [
         ["-m", "vsscale.mlrt", "onnx", "download", "ArtCNN==v1.6.2", "--global", "-y"],
     ]
     # vs-jetpack would take the newer one
     (tmp_path / "artcnn" / "v1.7.0").mkdir()
     with pytest.raises(SystemExit, match="another release"):
-        page.fetch_artcnn()
+        page.fetch_artcnn([])
 
 
 def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
-    """ArtCNN has three rows, against ncnn, and its VRAM is measured on luma."""
+    """ArtCNN has three rows, each against the reference that is the fastest there, or none, and
+    its VRAM is measured on luma."""
     real_docs = page.DOCS
-    rows = page.names()["Filters"]
-    for model in ("C4F16", "C4F32", "R8F64"):
-        row = f"ArtCNN, {model}"
-        path = f"vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_{model}&#x27;)"
-        assert f'[{row}](filters/model.md "core.vsfeel.Model(clip, {path})")' in rows[row]
-        assert (
-            f"vsscale.ArtCNN.{model}(backend=vsscale.Backend.NCNN).supersample(clip)" in rows[row]
-        )
+    rows = ["ArtCNN, C4F16", "ArtCNN, R8F64"]
+    speed = {"vsfeel": 100.0, "trt2": 200.0, "trt4": 300.0, "trt_rtx": 250.0, "migx": 50.0}
 
-    # ncnn doesn't take u16, so only there it may have no fps.
     def bench(row, fmt, arms):
-        assert (row, arms) == ("artcnn", ["vsfeel", "ncnn"])
-        return {"vsfeel": 100.0} if fmt == "u16" else {"vsfeel": 100.0, "ncnn": 50.0}
+        assert row == "artcnn"
+        return {arm: speed[arm] for arm in arms if arm in speed}
 
     _stub_measuring(monkeypatch, tmp_path, page, bench)
-    page.measure("card", ["ArtCNN, C4F16", "ArtCNN, R8F64"])
-    card = json.loads((tmp_path / "benchmarks" / "card.json").read_text())
-    entry = {"reference": "ncnn 2", "u16": [100.0, 0.0]}
-    entry |= dict.fromkeys(("f16", "f32"), [100.0, 50.0])
-    assert card["fps"] == {"ArtCNN, C4F16": entry, "ArtCNN, R8F64": entry}
+    every = page.ARTCNN_REFERENCES
+    for installed, slow, used in (
+        (every, "", "trt4"),
+        (every, "trt4", "trt_rtx"),
+        (("migx",), "", "migx"),
+        ((), "", ""),
+    ):
+        speed.pop(slow, None)  # it fails on this GPU
+        monkeypatch.setattr(page, "versions", lambda x=installed: {name: f"{name} 2" for name in x})
+        page.measure("card", rows)
+        card = json.loads((tmp_path / "benchmarks" / "card.json").read_text())
+        cells = page.names(card)["Filters"]
+        for row in rows:
+            model = row[-5:]
+            path = f"vsscale.get_model_path(&#x27;ArtCNN&#x27;, &#x27;ArtCNN_{model}&#x27;)"
+            assert f'[{row}](filters/model.md "core.vsfeel.Model(clip, {path})")' in cells[row]
+            measured = dict.fromkeys(("u16", "f16", "f32"), [100.0])
+            if used:
+                for fmt in ("f32",) if used == "migx" else ("f16", "f32"):
+                    measured[fmt] = [100.0, speed[used]]
+                measured["reference"] = f"{used} 2"
+                assert f"vsscale.ArtCNN.{model}(backend=vsscale.Backend." in cells[row]
+                assert cells[row].endswith(f">{used}</span>")
+            else:
+                assert cells[row].endswith(" | ---")
+            assert card["fps"][row] == measured
 
     # benchmark.py rejects chroma/unknown models rather than feeding them GRAY16.
     bench = _load_module("benchmark", BENCHMARK)
@@ -731,8 +749,10 @@ def test_benchmark_page_artcnn_rows(monkeypatch, tmp_path, page):
     shutil.copytree(real_docs / "benchmarks", vram_dir / "benchmarks")
     monkeypatch.setattr(page, "DOCS", vram_dir)
     monkeypatch.setattr(page.B, "run_vspipe", run_vspipe)
+    fetched = []
+    monkeypatch.setattr(page, "fetch_artcnn", fetched.append)
     page.measure_vram(["ArtCNN, C4F16"])
-    assert len(scripts) == 6
+    assert fetched == [["ArtCNN, C4F16"]] and len(scripts) == 6
     assert all("core.vsfeel.Model(get_y(clip), vsscale.get_model_path(" in s for s in scripts)
     vram_md = page.pages()[vram_dir / "vram.md"]
     assert "[ArtCNN, C4F16](filters/model.md " in vram_md
