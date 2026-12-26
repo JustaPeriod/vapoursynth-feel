@@ -4,6 +4,9 @@ The tests write small networks with random weights and compare the filter with t
 network computed in numpy. ArtCNN's own files are tested where vs-jetpack has them.
 """
 
+import os
+import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -11,7 +14,7 @@ import numpy as np
 import pytest
 import vapoursynth as vs
 
-from artcnn_network import Network
+from artcnn_network import Network, network_file
 
 core = vs.core
 
@@ -203,6 +206,19 @@ def test_frames_at_once(monkeypatch, tmp_path, planes_in, planes_out, fmt, flexi
         got = list(pool.map(fetch, range(count)))
     for n in range(count):
         np.testing.assert_array_equal(got[n], _planes(alone, n))
+
+
+def test_turing_takes_no_matrices():
+    """NVIDIA's compiler gets them wrong there, so the switch has no effect."""
+    script = f"""
+import vapoursynth as vs
+clip = vs.core.std.BlankClip(format=vs.GRAYS, length=1)
+vs.core.vsfeel.Model(clip, {network_file("C", 32)!r})
+"""
+    turing = {"VSFEEL_LIMIT_VENDOR_ID": str(0x10DE), "VSFEEL_LIMIT_WARPS_PER_SM": "32"}
+    env = os.environ | turing | {"VSFEEL_ARTCNN_COOPMAT": "1", "VSFEEL_DEBUG": "1"}
+    run = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=env)
+    assert run.returncode == 0 and " coopmat=0 " in run.stderr, run.stderr[-2000:]
 
 
 # ---------------------------------------------------------------------------

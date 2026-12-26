@@ -1236,8 +1236,12 @@ static void VS_CC artcnnCreate(const VSMap * in, VSMap * out, void *,
 
     uint32_t coopmat_sg_size = 0;
     uint32_t tail_cm_sg_size = 0;
+    // NVIDIA's compiler gets matrices wrong on Turing (ggml-org/llama.cpp#19075).
+    const bool turing = vsfeel_is_nvidia(*d->gpu) &&
+                        vsfeel_limit_u32("VSFEEL_LIMIT_WARPS_PER_SM",
+                                         d->gpu->warps_per_sm) == 32;
     const bool want_coopmat =
-        env_flag_or("VSFEEL_ARTCNN_COOPMAT", tuning.artcnn_coopmat);
+        !turing && env_flag_or("VSFEEL_ARTCNN_COOPMAT", tuning.artcnn_coopmat);
     if (want_coopmat && d->channels <= 64 && d->fp16_acc &&
         d->gpu->compute_full_subgroups) {
         const CoopMatCaps cm = query_coopmat_caps(*d->gpu, core);
