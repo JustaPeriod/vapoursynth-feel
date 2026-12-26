@@ -30,7 +30,7 @@ vsfeel.feel_degrain(
 - ### `vectors`
     (default: `None`): Motion vectors from an earlier `export_globals=True` call with the same or a higher `tr`, skipping motion search.
 - ### `prefilter`
-    (default: `None`): Prefiltered clip or function used for motion search, helpful on noisy sources. By default, the preset picks one.
+    (default: `None`): Prefiltered clip or function used for motion search, helpful on noisy sources. By default, the preset picks one, usually [prefilter_to_full_range](prefilter_to_full_range.md).
 - ### `mfilter`
     (default: `None`): Clip or function replacing the current frame. It is averaged with matching blocks, or used alone where none match.
 - ### `preset`

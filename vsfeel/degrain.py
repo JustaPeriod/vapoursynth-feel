@@ -9,6 +9,8 @@ Usage:
 Same arguments, defaults and output as ``mc_degrain``. ``core.vsfeel.Super``,
 ``AnalyseMany`` and ``Degrain`` do the work; the clip is uploaded once and stays on
 the GPU after that. They are a port of MVUtensils.
+
+``prefilter_to_full_range`` makes the clip that the motion is searched in by default.
 """
 
 # Part of this is from vs-jetpack (https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack),
@@ -18,17 +20,20 @@ the GPU after that. They are a port of MVUtensils.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from functools import partial
 from math import isfinite
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import vapoursynth as vs
+    from jetpytools import FuncExcept
 
-__all__ = ["feel_degrain"]
+__all__ = ["feel_degrain", "prefilter_to_full_range"]
 
 import numpy as np
 from jetpytools import KwargsNotNone, fallback, normalize_seq, to_arr
-from vsdenoise import MVToolsPreset, prefilter_to_full_range
+from vsdenoise import MVToolsPreset
+from vsdenoise import prefilter_to_full_range as reference
 from vstools import Planes, core, normalize_planes, scale_delta, vs
 
 from ._expr import expr
@@ -46,18 +51,40 @@ ANALYZE = (
 )
 
 
-def _full_range(clip: vs.VideoNode) -> vs.VideoNode:
-    """``prefilter_to_full_range`` on the GPU.
+def prefilter_to_full_range(
+    clip: vs.VideoNode, slope: float = 2.0, smooth: float = 0.0625, func: FuncExcept | None = None
+) -> vs.VideoNode:
+    """Same as ``vsdenoise.prefilter_to_full_range``, on the GPU.
 
-    It changes every sample on its own, so for integers a table of the
-    reference's results is exact.
+    Converts a clip to full range and amplifies its dark areas, so that differences
+    count more there when motion is searched in it.
+
+    It changes every sample on its own, so for integers a table of the reference's
+    results is exact.
+
+    Args:
+        clip: Gray or YUV clip.
+        slope: How much the dark areas are amplified. 1 only converts the range.
+        smooth: Length of the transition from them to the rest.
+        func: Function named in the reference's errors.
+
+    Returns:
+        The clip in full range, on the GPU.
     """
     fmt = clip.format
+    constant = fmt.id and clip.width and clip.height
+
+    # A table of 32 bits is too large, and neither std.Lut nor std.Expr takes a clip whose
+    # size changes. The reference takes such a clip only from the CPU.
+    if not constant or (fmt.sample_type is vs.INTEGER and fmt.bits_per_sample > 16):
+        node = core.std.GPUDownload(clip) if clip.gpu_resident else clip
+        return ensure_resident(reference(node, slope, smooth, func))
 
     if fmt.sample_type is vs.FLOAT:
-        x = "x 0 max 1 min"
-        luma = f"0.0625 1.0625 0.06640625 {x} 0.0625 + / - * {x} 0.9375 * +"
-        return expr([clip], luma, planes=0).std.SetFrameProps(_Range=1)
+        reference(core.std.BlankClip(clip, 8, 8, length=1), slope, smooth, func)  # its checks
+        x, k, end = "x 0 max 1 min", (slope - 1) * smooth, 1 + smooth
+        luma = f"{k} {end} {end * smooth} {x} {smooth} + / - * {x} {1 - k} * +"
+        return expr([ensure_resident(clip)], luma, planes=0).std.SetFrameProps(_Range=1)
 
     values = np.arange(1 << fmt.bits_per_sample).reshape(-1, 256)
 
@@ -70,10 +97,13 @@ def _full_range(clip: vs.VideoNode) -> vs.VideoNode:
     full = fmt.replace(subsampling_w=0, subsampling_h=0)
     ramp = core.std.BlankClip(None, *values.shape[::-1], full, 1, keep=True)
     ramp = core.std.CopyFrameProps(core.std.ModifyFrame(ramp, ramp, fill), clip[0])
+    clip = ensure_resident(clip)
 
-    with prefilter_to_full_range(ramp).get_frame(0) as f:
+    with reference(ramp, slope, smooth, func).get_frame(0) as f:
         for plane in range(fmt.num_planes):
-            clip = core.std.Lut(clip, plane, np.asarray(f[plane]).ravel().tolist())
+            table = np.asarray(f[plane])
+            if (table != values).any():
+                clip = core.std.Lut(clip, plane, table.ravel().tolist())
 
     return clip.std.SetFrameProps(_Range=1)
 
@@ -141,10 +171,11 @@ def feel_degrain(
     if vectors is None:
         search = preset.get("search_clip") if prefilter is None else prefilter
 
-        if search is prefilter_to_full_range:
-            search = _full_range(clip)
-        elif callable(search):
-            search = search(clip)
+        if callable(search):
+            call = partial(search)  # opens up a partial, as in QTGMC's preset
+            if call.func is reference:
+                call = partial(prefilter_to_full_range, *call.args, **call.keywords)
+            search = call(clip)
 
         search = ensure_resident(clip if search is None else search)
         blocks, divs = normalize_seq(blksize, 2), normalize_seq(overlap_div, 2)
