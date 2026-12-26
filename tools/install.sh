@@ -83,6 +83,7 @@ usage: tools/install.sh [-b DIR] [-p DIR] [-c TYPE]
   -b DIR   build directory (default: $build_dir; env VSFEEL_BUILD_DIR)
   -p DIR   VapourSynth plugin root (default: autodetected; env VSFEEL_PLUGIN_DIR)
   -c TYPE  CMake build type (default: $build_type)
+  jobs: one per CPU core (env CMAKE_BUILD_PARALLEL_LEVEL for fewer)
   interpreter: $py (env VSFEEL_PYTHON; default: the project .venv)
 EOF
 }
@@ -154,7 +155,13 @@ cmake -S "$root_dir" -B "$build_dir" -D "CMAKE_BUILD_TYPE=$build_type" \
     -D "VS_INCLUDE_DIR=$vs_include" \
     "${avx2_opt[@]}"
 
-echo "==> build"
+# CMake's default, Unix Makefiles, builds with a single job unless told otherwise.
+if [[ -z ${CMAKE_BUILD_PARALLEL_LEVEL:-} ]]; then
+    CMAKE_BUILD_PARALLEL_LEVEL=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)
+    export CMAKE_BUILD_PARALLEL_LEVEL
+fi
+
+echo "==> build ($CMAKE_BUILD_PARALLEL_LEVEL jobs)"
 cmake --build "$build_dir" --config "$build_type"
 
 [[ -f $build_lib ]] || die "build produced no $build_lib"
