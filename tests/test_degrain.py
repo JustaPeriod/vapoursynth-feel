@@ -1,6 +1,6 @@
-"""``core.vsfeel.Super`` and ``core.vsfeel.Degrain`` against MVUtensils.
+"""``core.vsfeel.Super``, ``Degrain`` and ``Compensate`` against MVUtensils.
 
-Degrain gets MVUtensils' own vectors, so a wrong search cannot hide or cause an
+They get MVUtensils' own vectors, so a wrong search cannot hide or cause an
 error here. Integers must be identical. MVUtensils' floats depend on the CPU: ours are
 those of its build without fused multiply-add, the others round some sums once less.
 
@@ -211,6 +211,98 @@ def test_scene_changes(args, tmp_path):
     compare(cuts("YUV420P16", (320, 180)), 2, 8, tmp_path, **args)
 
 
+def compare_compensate(clip, tr, blksize, tmp_path, given=None, **args):
+    """MVUtensils makes a clip per direction, vsfeel a group of frames in the order of time."""
+    made = {key: args.pop(key) for key in ("overlap", "pel", "pad", "sharp") if key in args}
+    given = given or clip
+    sup, vectors = search(clip, tr, blksize, **made)
+    in_time = sorted(vectors, key=lambda v: v.get_frame(0).props["MVUtensilsAnalysisDeltaFrame"])
+    sides = [core.mvu.Compensate(given, sup, v, **args) for v in in_time]
+    expected = core.std.Interleave([*sides[:tr], given, *sides[tr:]])
+    actual = core.vsfeel.Compensate(
+        given,
+        core.vsfeel.Super(clip, **blocks(blksize) | made, onelevel=1),
+        vectors_from_mvu(vectors),
+        **args,
+    )
+    assert (actual.num_frames, actual.fps) == (expected.num_frames, expected.fps)
+    tol = FLOAT_TOL if clip.format.sample_type is vs.FLOAT else 0.0
+    moved = 0
+    for n in range(actual.num_frames):
+        a, b = pixels(actual, n), pixels(expected, n)
+        assert_same(a, b, tmp_path, f"frame {n}", tol, float(tol > 0))
+        own = pixels(given, n // (2 * tr + 1))
+        moved += any(not np.array_equal(x, y) for x, y in zip(b, own, strict=True))
+    with cpu_node(actual).get_frame(1) as a, expected.get_frame(1) as b:
+        assert dict(a.props) == dict(b.props)
+    return moved
+
+
+@pytest.mark.parametrize(
+    "fmt,size,tr,blksize,args",
+    [
+        ("YUV420P16", (202, 122), 2, 8, ALL),
+        ("YUV420P16", (202, 122), 1, 16, {**ALL, "time": 50.0}),
+        ("YUV444P16", (201, 121), 1, 8, {**ALL, "time": 33.3, "pel": 1}),
+        ("YUV420P16", (202, 122), 1, 16, {**ALL, "thsad": 4900}),
+        ("YUV420P16", (202, 122), 1, 16, {**ALL, "overlap": 0}),
+        ("YUV420P16", (202, 122), 1, (16, 8), {**ALL, "overlap": [4, 0]}),
+        ("YUV422P16", (202, 117), 1, 8, {**ALL, "sharp": 1, "pad": 2}),
+        ("YUV440P16", (201, 118), 1, (16, 8), {**ALL, "sharp": 0}),
+        ("YUV420P16", (394, 262), 1, 128, {**ALL, "overlap": 32}),
+        ("YUV444P16", (101, 61), 1, 4, ALL),
+        ("GRAY16", (30, 10), 1, 16, {**ALL, "overlap": 3}),
+        ("GRAY16", (6, 34), 1, 8, ALL),
+        ("YUV420P8", (330, 190), 1, 64, ALL),
+        ("YUV444P8", (133, 101), 1, 8, {**ALL, "overlap": 0, "time": 0.0}),
+        ("YUV422P10", (202, 117), 1, 32, {**ALL, "thsad": 1 << 40}),
+        ("YUV420PS", (202, 122), 1, 8, {**ALL, "time": 80.0}),
+        ("YUV420PS", (202, 122), 1, 16, {**ALL, "overlap": 0}),
+    ],
+    ids=str,
+)
+def test_compensate_matches_reference(fmt, size, tr, blksize, args, tmp_path):
+    # The first and the last frames miss some references and stay as they are.
+    frames = 6 * 2 * tr - tr * (tr + 1)
+    assert compare_compensate(noise(fmt, size), tr, blksize, tmp_path, **args) == frames
+
+
+@pytest.mark.parametrize("args", [{}, {"thscd1": 100, "thscd2": 20.0, "thsad": 90}], ids=str)
+def test_compensate_scene_changes(args, tmp_path):
+    """A frame behind a cut is the clip's own, a block with a high SAD the super clip's."""
+    clip = cuts("YUV420P16", (320, 180))
+    moved = compare_compensate(clip, 1, 8, tmp_path, given=core.std.BoxBlur(clip), **args)
+    assert 0 < moved < 14
+
+
+def test_compensate_one_direction(tmp_path):
+    """Vectors of one direction, from vsfeel's own search, give a frame for each one."""
+    clip = core.std.GPUUpload(make_clip("YUV420P16", (320, 180))[:4])
+    sup = core.vsfeel.Super(clip, **blocks(16))
+    vectors = core.vsfeel.AnalyseMany(sup, radius=1)
+    both, inserted = transfers(lambda: core.vsfeel.Compensate(clip, sup, vectors))
+    assert both.gpu_resident and not inserted, inserted
+    for delta, at in ((-1, 0), (1, 2)):
+        one = core.vsfeel.Compensate(clip, sup, core.vsfeel.Analyse(sup, delta=delta))
+        assert (one.num_frames, one.fps) == (clip.num_frames, clip.fps)
+        side = core.std.SelectEvery(both, 3, at)
+        for n in range(clip.num_frames):
+            assert_same(pixels(one, n), pixels(side, n), tmp_path, f"delta {delta}, frame {n}")
+
+
+def test_compensate_half_is_rounded_float(tmp_path):
+    """Blocks that do not overlap are plain copies."""
+    half = make_clip("YUV420PH", (320, 180))[:3]
+    full = core.resize.Point(half, format=vs.YUV420PS)
+    vectors = vectors_from_mvu(search(full, 1, 8, overlap=0)[1])
+    grid = {"blksize": 8, "overlap": 0}
+    actual, expected = (
+        pixels(core.vsfeel.Compensate(c, core.vsfeel.Super(c, **grid), vectors), 5)
+        for c in (half, full)
+    )
+    assert_same(actual, [p.astype(np.float16) for p in expected], tmp_path, "f16")
+
+
 def test_radius_takes_the_nearest_vectors(tmp_path):
     clip = noise("GRAY16", (200, 120))
     sup, vectors = search(clip, 3, 8)
@@ -301,6 +393,29 @@ def test_degrain_rejects(grid, args, message):
     vectors = vectors_from_mvu(core.mvu.AnalyseMany(sup, **grid))
     with pytest.raises(vs.Error, match=message):
         core.vsfeel.Degrain(clip, vectors, **args)
+
+
+@pytest.mark.parametrize(
+    "grid,args,message",
+    [
+        ({}, {"time": 101.0}, "time"),
+        ({}, {"thscd2": -1.0}, "thscd2"),
+        ({"pad": 32}, {}, '"super" must be made with'),
+    ],
+    ids=str,
+)
+def test_compensate_rejects(grid, args, message):
+    clip = core.std.BlankClip(format=vs.YUV420P16, width=64, height=64, length=2)
+    vectors = core.vsfeel.AnalyseMany(core.vsfeel.Super(clip, **blocks(8)))
+    with pytest.raises(vs.Error, match=f"Compensate: .*{message}"):
+        core.vsfeel.Compensate(clip, core.vsfeel.Super(clip, **blocks(8) | grid), vectors, **args)
+
+
+def test_compensate_rejects_too_many_frames():
+    clip = core.std.BlankClip(format=vs.GRAY16, width=64, height=64, length=(1 << 30) + 1)
+    sup = core.vsfeel.Super(clip, **blocks(8))
+    with pytest.raises(vs.Error, match="too long: with these vectors 3 frames"):
+        core.vsfeel.Compensate(clip, sup, core.vsfeel.AnalyseMany(sup))
 
 
 def test_degrain_rejects_other_clips():

@@ -48,6 +48,9 @@ VRAM_ROWS = {
     name: f"core.vsfeel.{name}(clip, field=3, alpha=0.125, gamma=40.0, vthresh0=12.0, "
     f"vthresh1=24.0, mclip=mclip)"
     for name in ("EEDI3AA", "EEDI3H")
+} | {
+    "Compensate": "core.vsfeel.Compensate(clip, sup := core.vsfeel.Super(clip, blksize=16, "
+    "overlap=8), core.vsfeel.AnalyseMany(sup, radius=1))"
 }
 # For a script: keep a note of the most VRAM it has used so far.
 VRAM_WATCH = """\
