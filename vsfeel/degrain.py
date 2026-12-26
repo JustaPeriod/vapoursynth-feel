@@ -1,4 +1,4 @@
-"""``feel_degrain``: ``vsdenoise.mc_degrain`` kept on the GPU.
+"""``feel_degrain`` and ``feel_clamp``: ``vsdenoise.mc_degrain`` and ``mc_clamp`` kept on the GPU.
 
 Usage:
 
@@ -28,13 +28,14 @@ if TYPE_CHECKING:
     import vapoursynth as vs
     from jetpytools import FuncExcept
 
-__all__ = ["feel_degrain", "prefilter_to_full_range"]
+__all__ = ["feel_clamp", "feel_degrain", "prefilter_to_full_range"]
 
 import numpy as np
-from jetpytools import KwargsNotNone, fallback, normalize_seq, to_arr
+from jetpytools import CustomValueError, KwargsNotNone, fallback, normalize_seq, to_arr
 from vsdenoise import MVToolsPreset
 from vsdenoise import prefilter_to_full_range as reference
-from vstools import Planes, core, normalize_planes, scale_delta, vs
+from vsexprtools import ExprOp, ExprVars, combine_expr
+from vstools import Planes, check_ref_clip, core, normalize_planes, scale_delta, vs
 
 from ._expr import expr
 from .vsaa import ensure_resident
@@ -106,6 +107,19 @@ def prefilter_to_full_range(
                 clip = core.std.Lut(clip, plane, table.ravel().tolist())
 
     return clip.std.SetFrameProps(_Range=1)
+
+
+def _super_for(clip: vs.VideoNode, made: list[int], **args: Any) -> vs.VideoNode:
+    """The super clip that goes with vectors whose ``FeelVectors`` property is ``made``."""
+    return core.vsfeel.Super(
+        clip,
+        blksize=made[5:7],
+        overlap=made[7:9],
+        pad=made[9:11],
+        pel=made[11],
+        onelevel=True,
+        **args,
+    )
 
 
 def feel_degrain(
@@ -235,16 +249,7 @@ def feel_degrain(
     # Degrain takes the moved pictures from a super clip where it cannot make them itself,
     # as with other overlaps than half. It has to fit the vectors.
     with vectors.get_frame(0) as f:
-        made = list(f.props["FeelVectors"])[5:12]
-    sup = core.vsfeel.Super(
-        clip,
-        blksize=made[:2],
-        overlap=made[2:4],
-        pad=made[4:6],
-        pel=made[6],
-        onelevel=True,
-        **pick("super", SUPER),
-    )
+        sup = _super_for(clip, list(f.props["FeelVectors"]), **pick("super", SUPER))
 
     degrained = core.vsfeel.Degrain(
         clip,
@@ -264,3 +269,69 @@ def feel_degrain(
     )
 
     return (degrained, vectors) if export_globals else degrained
+
+
+def feel_clamp(
+    flt: vs.VideoNode,
+    src: vs.VideoNode,
+    vectors: vs.VideoNode,
+    clamp: float | tuple[float, float] = 0,
+    tr: int | None = None,
+    thsad: int | None = None,
+    time: float | None = None,
+    thscd: int | tuple[int | None, float | None] | None = None,
+) -> vs.VideoNode:
+    """Same as ``vsdenoise.mc_clamp``, on the GPU and with vsfeel's motion vectors.
+
+    Limits a filtered clip to the range that the source has in the same place of the
+    picture, in this frame and, moved along with the motion, in the frames around it.
+
+    Args:
+        flt: Filtered clip.
+        src: Source clip, in the same format.
+        vectors: Motion vectors of the source, from ``feel_degrain`` with
+            ``export_globals`` or from ``core.vsfeel.AnalyseMany``.
+        clamp: How far the result may leave the range, on the 8-bit scale. One value,
+            or one for below and one for above.
+        tr: How many frames before and after count. Defaults to all in ``vectors``.
+        thsad: Blocks that differ more than this are not moved. The source's own block
+            counts in their place.
+        time: How far blocks are moved, in percent of their motion.
+        thscd: How much a block has to differ to count as changed, and the percentage
+            of changed blocks that makes a scene change.
+
+    Returns:
+        The limited clip, on the GPU.
+    """
+    check_ref_clip(src, flt, feel_clamp)
+    made = None
+    if isinstance(vectors, vs.VideoNode):
+        with vectors.get_frame(0) as f:
+            made = f.props.get("FeelVectors")
+    if made is None:
+        raise CustomValueError(
+            "The vectors must come from feel_degrain(export_globals=True) or core.vsfeel.",
+            feel_clamp,
+        )
+
+    made = list(made)
+    radius = (made[19] + 1) // 2
+    tr = radius if tr is None else tr
+    if not 1 <= tr <= min(radius, 12):  # std.Expr takes 26 clips
+        raise CustomValueError(f"tr must be between 1 and {min(radius, 12)} here.", feel_clamp, tr)
+
+    flt, src = ensure_resident(flt), ensure_resident(src)
+    thscd1, thscd2 = thscd if isinstance(thscd, tuple) else (thscd, None)
+    moved = core.vsfeel.Compensate(
+        src,
+        _super_for(src, made, sharp=made[18]),
+        vectors,
+        interleave=0,
+        **KwargsNotNone(thsad=thsad, time=time, thscd1=thscd1, thscd2=thscd2),
+    )
+    moved = moved[: 2 * tr] if isinstance(moved, list) else [moved]
+
+    names = ExprVars(1, len(moved) + 2)
+    low, high = (combine_expr(names, op).to_str() for op in (ExprOp.MIN, ExprOp.MAX))
+    under, over = (scale_delta(v, 8, src) for v in normalize_seq(clamp, 2))
+    return expr([flt, src, *moved], f"x {high} {over} + min {low} {under} - max")

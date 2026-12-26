@@ -68,6 +68,7 @@ nav = [
     ] },
     { "Python Functions" = [
         { "feel_aa" = "functions/feel_aa.md" },
+        { "feel_clamp" = "functions/feel_clamp.md" },
         { "feel_degrain" = "functions/feel_degrain.md" },
         { "prefilter_to_full_range" = "functions/prefilter_to_full_range.md" },
     ] },

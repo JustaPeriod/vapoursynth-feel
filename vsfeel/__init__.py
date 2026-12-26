@@ -36,6 +36,8 @@ is the same idea for the supersampler, running ``core.vsfeel.NNEDI3``.
     denoised = vsfeel.feel_degrain(clip, tr=2, blksize=64, refine=3)
 
 So does the prefilter it searches in, ``vsdenoise.prefilter_to_full_range``.
+
+``vsfeel.feel_clamp`` is ``vsdenoise.mc_clamp`` with the motion vectors of ``feel_degrain``.
 """
 
 from .backend import Backend, FeelBackend
@@ -46,6 +48,7 @@ __all__ = [
     "EEDI3",
     "NNEDI3",
     "feel_aa",
+    "feel_clamp",
     "feel_degrain",
     "prefilter_to_full_range",
 ]
@@ -56,7 +59,7 @@ def __getattr__(name: str):  # pragma: no cover - thin lazy re-export
         from . import vsaa
 
         return getattr(vsaa, name)
-    if name in ("feel_degrain", "prefilter_to_full_range"):
+    if name in ("feel_clamp", "feel_degrain", "prefilter_to_full_range"):
         from . import degrain
 
         return getattr(degrain, name)

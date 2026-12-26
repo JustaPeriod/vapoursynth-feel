@@ -52,7 +52,7 @@ vsfeel.feel_degrain(
 - ### `thscd`
     (default: `None`): Scene-change limits; see `thscd1` and `thscd2` in [Degrain](../filters/degrain.md).
 - ### `export_globals`
-    (bool, default: `False`): Set to `True` to return `(denoised, vectors)` for reuse in another call.
+    (bool, default: `False`): Set to `True` to return `(denoised, vectors)` for reuse in another call or in [feel_clamp](feel_clamp.md).
 - ### `planes`
     (default: `None`): Which planes to process; defaults to all planes.
 
