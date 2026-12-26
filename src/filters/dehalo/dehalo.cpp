@@ -618,8 +618,11 @@ static void VS_CC DehaloCreate(const VSMap * in, VSMap * out, void * userData,
     std::vector<uint32_t> table(1); // never empty
     const float peak = whole ? 65535.0f : 1.0f;
     const auto code = [&](double value) { // from the scale of 8 bits
-        return static_cast<float>(whole ? std::rint(value * 257.0)
-                                        : value / 255.0);
+        // scale_mask rounds and clamps to the peak for integers, and keeps
+        // overflows for floats.
+        return static_cast<float>(
+            whole ? std::rint(std::clamp(value, 0.0, 255.0) * 257.0)
+                  : value / 255.0);
     };
     for (int p = 0; p < fmt.numPlanes; ++p) {
         if (!(selected >> p & 1)) {
@@ -678,16 +681,21 @@ static void VS_CC DehaloCreate(const VSMap * in, VSMap * out, void * userData,
                     vsapi->mapGetInt(in, "exclude", std::min(p, excludes - 1),
                                      nullptr) != 0;
         s.edges = d->given[1] != nullptr;
-        const float thmi = code(get_float("thmi", p, 80.0));
-        const float thma = code(get_float("thma", p, 128.0));
-        const float thlimi = code(get_float("thlimi", p, 50.0));
-        const float thlima = code(get_float("thlima", p, 100.0));
-        if (!(0.0f <= thmi && thmi < thma && thma <= code(255.0)) ||
-            !(0.0f <= thlimi && thlimi < thlima && thlima <= code(255.0))) {
+        const double thmi_in = get_float("thmi", p, 80.0);
+        const double thma_in = get_float("thma", p, 128.0);
+        const double thlimi_in = get_float("thlimi", p, 50.0);
+        const double thlima_in = get_float("thlima", p, 100.0);
+        if (!std::isfinite(thmi_in) || !std::isfinite(thma_in) ||
+            !std::isfinite(thlimi_in) || !std::isfinite(thlima_in) ||
+            !(thmi_in < thma_in) || !(thlimi_in < thlima_in)) {
             return set_error(
                 "\"thmi\" must be below \"thma\", \"thlimi\" below "
-                "\"thlima\", and all four 0 to 255.");
+                "\"thlima\", and all four finite.");
         }
+        const float thmi = code(thmi_in);
+        const float thma = code(thma_in);
+        const float thlimi = code(thlimi_in);
+        const float thlima = code(thlima_in);
         const DehaloRamp strong(thmi, thma, peak);
         const DehaloRamp weak(thlimi, thlima, peak);
         push.strong_scale = strong.scale;
@@ -695,14 +703,23 @@ static void VS_CC DehaloCreate(const VSMap * in, VSMap * out, void * userData,
         // The weakest edge for which the ramp from thlimi to thlima reaches a quarter.
         push.light = thlimi + 0.25f * (thlima - thlimi);
         if (whole) {
+            // Integer thresholds clamp to the peak, so ordered inputs can meet.
+            // vs-jetpack's ramp then divides by zero and yields no mask at all.
+            if (!(thmi < thma)) {
+                push.ramp_from = 65535;
+                push.ramp_size = 0;
+            }
             push.light = thlimi;
-            while (std::rint(weak(push.light)) < 16384.0f) {
+            while (thlimi < thlima && std::rint(weak(push.light)) < 16384.0f) {
                 push.light += 1.0f;
+            }
+            if (!(thlimi < thlima)) {
+                push.light = peak + 1.0f;
             }
             // Rounding makes the ramp of strong edges depend on every step, so all its
             // values are in the table. Below `ramp_from` it is 0.
             std::vector<uint32_t> values;
-            for (int e = 0; e <= 65535; ++e) {
+            for (int e = 0; thmi < thma && e <= 65535; ++e) {
                 const auto v = static_cast<uint32_t>(
                     std::rint(strong(static_cast<float>(e))));
                 if (v == 0) {

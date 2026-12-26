@@ -41,9 +41,9 @@ Parameters with `[]` (except `planes`) take one value for all planes or one per 
 - ### `rx`, `ry`
     (int, defaults: 2, `rx`, range: 0..6): Horizontal and vertical width in pixels of the halo band around detected lines.
 - ### `thmi`, `thma`
-    (float[], defaults: 80, 128, range: 0..255): Lower and upper edge thresholds for finding lines. Below `thmi` is not a line, above `thma` is a line, and values in between fade smoothly.
+    (float[], defaults: 80, 128, range: 0..255 on integer clips): Lower and upper edge thresholds for finding lines. Below `thmi` is not a line, above `thma` is a line, and values in between fade smoothly. Integer clips clamp values above 255 to the peak; float clips use them as given.
 - ### `thlimi`, `thlima`
-    (float[], defaults: 50, 100, range: 0..255): Lower and upper thresholds for the mask that excludes closely packed lines.
+    (float[], defaults: 50, 100, range: 0..255 on integer clips): Lower and upper thresholds for the mask that excludes closely packed lines. Integer clips clamp values above 255 to the peak; float clips use them as given.
 - ### `exclude`
     (int[], default: 1): Set to `1` to skip areas with closely packed lines, such as text.
 - ### `pre_ss`

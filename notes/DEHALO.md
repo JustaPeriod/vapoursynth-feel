@@ -100,6 +100,7 @@ memory with NaNs, which survive a weight of 0.
 
 ## Historical
 
+- **2026-12-26 — over-255 thresholds match `scale_mask`.** Integer ramps clamp to the peak, so ordered limits can meet; the mask is then empty, not an error. Floats take the limits as given. No perf change.
 - **2026-12-24 — first version.** It replaces `vsfeel.feel_dehalo`, a graph of close to 30 filters
   that took 8x to 14x as long and clamped the gradients of float chroma to 0 to 1. The first
   three passes had no map of the mask and stored whole columns one after the other: 1.5x to

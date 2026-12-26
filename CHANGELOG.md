@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- FineDehalo accepts `thmi`, `thma`, `thlimi`, and `thlima` above 255 on float clips, matching vs-jetpack
+
 ## [v2.0.0] - 2026-12-25
 
 ### Added

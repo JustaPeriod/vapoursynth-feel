@@ -107,6 +107,8 @@ FINE_ARGS = [
     {"rx": 5, "ry": 0},
     {"exclude": 0},
     {"thmi": 60, "thma": 100, "thlimi": 30, "thlima": 80},
+    {"thma": 300},
+    {"thmi": 200, "thma": 400, "thlimi": 200, "thlima": 400},
 ]
 
 
@@ -159,7 +161,8 @@ def still(values, fmt):
 
 @pytest.mark.parametrize("fmt", [vs.GRAY16, vs.GRAYS])
 @pytest.mark.parametrize(
-    "limits", [(80, 128), (80, 130), (40, 100), (10, 11), (12.5, 77.3), (0, 255)]
+    "limits",
+    [(80, 128), (80, 130), (40, 100), (10, 11), (12.5, 77.3), (0, 255), (300, 400)],
 )
 def test_every_edge_rounds_like_the_reference(limits, fmt):
     """All 65536 strengths of an edge, each alone on its own spot. For floats those that
@@ -426,7 +429,7 @@ def test_parallel_matches_serial():
         ("GRAY16", (64, 64), {"darkstr": float("nan")}, "finite"),
         ("GRAY16", (64, 64), {"rx": 7}, '"rx" and "ry"'),
         ("GRAY16", (64, 64), {"thmi": 128}, '"thmi" must be below'),
-        ("GRAY16", (64, 64), {"thlima": 1e9}, "0 to 255"),
+        ("GRAY16", (64, 64), {"thlima": float("inf")}, "finite"),
         ("GRAY16", (64, 64), {"pre_ss": 3}, '"pre_ss" must be'),
         ("GRAY16", (64, 64), {"pre_ss": 2, "edgemask": "same"}, '"pre_ss" does not go'),
         ("GRAY16", (64, 64), {"edgemask": "short"}, '"edgemask" must have'),
