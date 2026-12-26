@@ -16,14 +16,14 @@ import numpy as np
 import pytest
 import vapoursynth as vs
 
-from conftest import require_optional, transfers as _transfers
+from conftest import F16_STEP, require_optional, transfers as _transfers
 
 require_optional("vstools")
 require_optional("vsaa")
 
 from vsaa import based_aa
 from vskernels import Box, Catrom, CustomComplexKernel, Point
-from vsmasktools import Sobel
+from vsmasktools import Prewitt, Sobel
 from vsscale import ArtCNN
 
 import vsfeel
@@ -32,6 +32,9 @@ from vsfeel.vsaa import EEDI3, NNEDI3, feel_aa
 # based_aa's antialiaser settings, named explicitly so both chains run the same
 # filter rather than vsaa's bare EEDI3 defaults.
 AA_PARAMS = dict(alpha=0.125, beta=0.25, gamma=40.0, vthresh=(12.0, 24.0, 4.0))
+
+
+MASK_TOL = {"clip_gray16": 0, "clip_grayh": F16_STEP, "clip_grays": 1e-6}
 
 
 def _reference(clip, **kwargs):
@@ -270,25 +273,39 @@ def test_feel_aa_cpu_prefilter_is_made_resident(clip_grays):
     assert d.max() <= 8e-3, f"max|d|={d.max()}"
 
 
-@pytest.mark.parametrize("fixture", ["clip_gray16", "clip_grays"])
+@pytest.mark.parametrize("fixture", ["clip_gray16", "clip_grayh", "clip_grays"])
 def test_feel_aa_mask_matches_based_aa(fixture, request):
     """Up to the border, on frames flagged interlaced too, which BasedAA itself refuses."""
-    clip = request.getfixturevalue(fixture).std.SetFieldBased(2)
+    clip = request.getfixturevalue(fixture).std.SetFrameProps(_FieldBased=2, _Range=0)
     mask, transfers = _transfers(lambda: feel_aa(clip, mask_thr=40, show_mask=True))
     want = based_aa(clip, mask_thr=40, show_mask=True)
     assert mask.gpu_resident and transfers == []
-    assert np.abs(_plane(mask) - _plane(want)).max() <= (1e-6 if fixture == "clip_grays" else 0)
+    assert np.abs(_plane(mask) - _plane(want)).max() <= MASK_TOL[fixture]
     for name in ("_Range", "_FieldBased"):
         assert mask.get_frame(0).props[name] == want.get_frame(0).props[name]
 
 
-@pytest.mark.parametrize("detector", [Sobel, "Kirsch"])
-def test_feel_aa_other_masks(clip_gray16, detector):
+@pytest.mark.parametrize(
+    "fixture,detector",
+    [("clip_gray16", Sobel), ("clip_gray16", "Kirsch"), ("clip_grayh", Sobel)],
+)
+def test_feel_aa_other_masks(fixture, detector, request):
     """Inside the frame, within the code by which the two box blurs differ."""
-    mask = feel_aa(clip_gray16, mask=detector, show_mask=True)
-    want = based_aa(clip_gray16, mask=detector, show_mask=True)
-    assert np.abs(_plane(mask) - _plane(want))[3:-3, 3:-3].max() <= 1
-    assert mask.get_frame(0).props["_Range"] == 1
+    clip = request.getfixturevalue(fixture).std.SetFrameProps(_Range=0)
+    mask = feel_aa(clip, mask=detector, show_mask=True)
+    want = based_aa(clip, mask=detector, show_mask=True)
+    assert np.abs(_plane(mask) - _plane(want))[3:-3, 3:-3].max() <= (MASK_TOL[fixture] or 1)
+    assert mask.get_frame(0).props["_Range"] == want.get_frame(0).props["_Range"]
+
+
+@pytest.mark.parametrize("detector", [Prewitt(multi=2), Sobel(lthr=0.5)], ids=["multi", "lthr"])
+def test_feel_aa_keeps_the_settings_of_a_detector(clip_gray16, detector):
+    """The filters that replace the plain ones have none, and would ignore them."""
+    mask = _plane(feel_aa(clip_gray16, mask=detector, show_mask=True))
+    want = _plane(based_aa(clip_gray16, mask=detector, show_mask=True))
+    plain = _plane(based_aa(clip_gray16, mask=type(detector), show_mask=True))
+    assert np.abs(mask - want).max() <= 1
+    assert np.abs(want - plain).max() > 1, "the settings change nothing here"
 
 
 def test_feel_aa_prefilter_clip(clip_grays):

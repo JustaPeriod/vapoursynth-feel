@@ -42,7 +42,7 @@ from vskernels import (
     ScalerLike,
     is_noscale_like,
 )
-from vsmasktools import EdgeDetect, EdgeDetectLike, Morpho, Prewitt
+from vsmasktools import EdgeDetect, EdgeDetectLike, Morpho, Prewitt, Sobel
 from vsrgtools import bilateral
 from vsscale import ArtCNN
 from vstools import (
@@ -244,26 +244,28 @@ def _edge_mask(detector: Any, luma: vs.VideoNode, mask_thr: float) -> vs.VideoNo
 
     ``BasedAA`` makes the default one exactly. ``core.std`` has other detectors, but
     repeats the outermost row and column beyond the frame, where vsmasktools' plugin
-    mirrors around them. The rest comes from vsmasktools and may use the CPU.
+    mirrors around them. The rest, and detectors with settings such as
+    ``Prewitt(multi=2)``, comes from vsmasktools and may use the CPU.
     """
     detector = EdgeDetect.ensure_obj(detector, feel_aa)
+    kind = None if detector.kwargs else type(detector)
 
-    if (
-        type(detector) is Prewitt
-        and luma.format.bits_per_sample in (16, 32)
-        and mask_thr in range(256)
-    ):
+    if kind is Prewitt and luma.format.bits_per_sample in (16, 32) and mask_thr in range(256):
         # It refuses interlaced frames, which the mask does not depend on.
         mask = luma.std.RemoveFrameProps("_FieldBased")
         mask = core.vsfeel.BasedAA(mask, mask_thr=int(mask_thr), show_mask=True)
         return mask.std.CopyFrameProps(luma, props=["_FieldBased"])
 
-    std_fn = getattr(core.std, type(detector).__name__, None)
-    mask = detector.edgemask(luma) if std_fn is None else std_fn(luma, None, 1.0)
+    if kind in (Prewitt, Sobel):
+        mask = getattr(core.std, kind.__name__)(luma, None, 1.0)
+        if luma.format.id != vs.GRAYH:  # where vsmasktools keeps the source's
+            mask = mask.std.SetFrameProps(_Range=1)
+    else:
+        mask = detector.edgemask(luma)
+
     mask = Morpho.binarize_mask(mask, scale_mask(mask_thr, 8, 32))
     # std.BoxBlur, not vsrgtools' box_blur: 1 code apart on integers, but on the GPU.
-    mask = core.std.BoxBlur(core.std.Maximum(mask), hradius=1, hpasses=1, vradius=1, vpasses=1)
-    return mask.std.SetFrameProps(_Range=1)
+    return core.std.BoxBlur(core.std.Maximum(mask), hradius=1, hpasses=1, vradius=1, vpasses=1)
 
 
 def _has_params(func: Callable[..., Any], n: int) -> bool:
