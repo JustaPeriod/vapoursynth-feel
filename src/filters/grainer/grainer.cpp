@@ -33,7 +33,8 @@ constexpr int kLaneRows = 8;
 constexpr int kAverageColumns = 64;
 constexpr int kAverageRows = 32;
 constexpr int kTile = 39;  // of the scaling pass, each way
-constexpr int kTaps = 6;   // of a scaling table's entry
+constexpr int kTaps = 6;   // of a scaling table's entry, without shrinking
+constexpr int kTileSamples = 7844; // that the shared memory of the pass holds
 constexpr int kSteps = 4;  // of scaling
 constexpr int kNoAxis = 2; // for a step
 constexpr int kMaxRadius = 15;
@@ -42,6 +43,7 @@ constexpr int kSitesPerWord = 6;
 constexpr int kMaxSeeds = 256;
 constexpr double kMaxStrength = 65535.0;
 constexpr double kMinSize = 0.01;
+constexpr double kMinScale = 0.25; // `weights` in grainer.comp has 24 of them for it
 
 enum GrainType {
     kSource = -2, // the plane of the clip, for neutral_out
@@ -83,6 +85,11 @@ struct GrainerSpec {
     VkBool32 bright { VK_TRUE };
     float part {}; // of a frame in the average over time
     int32_t mask_at {};
+    // For the pass that shrinks, see `fit_tile`.
+    int32_t tile { kTile };
+    std::array<int32_t, kSteps> taps {};
+    std::array<int32_t, 2> sides {};
+    int32_t second_at {}, total_at {};
 };
 
 struct GrainerPush {
@@ -304,6 +311,42 @@ static void add_photon_tables(std::vector<uint32_t> & table, double variance,
             table.insert(table.end(),
                          { column.limit, static_cast<uint32_t>(column.own),
                            static_cast<uint32_t>(column.other) });
+        }
+    }
+}
+
+// The largest tile whose part of the layer fits into shared memory, before and after
+// each step. Step i makes `to[i]` samples of `from[i]`.
+static void fit_tile(GrainerSpec & spec, const std::array<int, kSteps> & from,
+                     const std::array<int, kSteps> & to) {
+    for (spec.tile = kTile; spec.tile > 1; --spec.tile) {
+        std::array<int, 2> size { spec.tile, spec.tile };
+        std::array<int, 2> rows {};
+        spec.sides = {};
+        // The steps alternate between two parts and begin in the first one.
+        auto part = static_cast<size_t>(
+            std::ranges::count_if(spec.axes, [](int a) { return a != kNoAxis; }) %
+            2);
+        for (int step = kSteps; step >= 0; --step) {
+            if (step < kSteps) {
+                const int axis = spec.axes[step];
+                if (axis == kNoAxis) {
+                    continue;
+                }
+                // One more, as the place of the first sample is rounded.
+                size[axis] = static_cast<int>(static_cast<int64_t>(size[axis] - 1) *
+                                              from[step] / to[step]) +
+                             1 + spec.taps[step];
+                part ^= 1;
+            }
+            spec.sides[part] = std::max(spec.sides[part], size[0]);
+            rows[part] = std::max(rows[part], size[1]);
+        }
+        spec.second_at = spec.sides[0] * rows[0];
+        spec.total_at = spec.second_at + spec.sides[1] * rows[1];
+        const int sums = spec.radius > 0 ? 2 * spec.tile * spec.tile : 0;
+        if (spec.total_at + sums <= kTileSamples) {
+            return;
         }
     }
 }
@@ -666,7 +709,7 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
     constexpr double huge = 1e6;
     auto strength = get_floats("strength", 3, 0.0, kMaxStrength);
     auto size = get_floats("size", 2, kMinSize, huge);
-    auto scale = get_floats("scale", 2, 1.0, huge);
+    auto scale = get_floats("scale", 2, kMinScale, huge);
     const auto temporal = get_floats("temporal", 2, 0.0, kMaxRadius);
     const auto edges = get_floats("protect_edges", 6, -huge, huge);
     const double edge_slope = get_float("protect_edges_blend", 0.0, 0.0, huge);
@@ -793,6 +836,8 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
           rounded(d->vi->height / scale[1], even_y) }
     };
     d->scaled = sizes[0] != std::array { d->vi->width, d->vi->height };
+    const bool shrinks =
+        sizes[0][0] > d->vi->width || sizes[0][1] > d->vi->height;
     if (d->scaled) {
         // LanczosTwoPasses
         if (!has_sharp && (d->vi->width > 1.5 * sizes[0][0] ||
@@ -802,8 +847,10 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                   rounded((d->vi->height + sizes[0][1]) / 2.0, even_y) });
         }
         sizes.push_back({ d->vi->width, d->vi->height });
-        if ((sizes[0][0] >> fmt.subSamplingW) < kTaps ||
-            (sizes[0][1] >> fmt.subSamplingH) < kTaps) {
+        if ((sizes[0][0] < d->vi->width &&
+             (sizes[0][0] >> fmt.subSamplingW) < kTaps) ||
+            (sizes[0][1] < d->vi->height &&
+             (sizes[0][1] >> fmt.subSamplingH) < kTaps)) {
             return set_error("\"scale\" is too large for this clip.");
         }
     }
@@ -985,6 +1032,8 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                 const double b = sharp / -50.0 + 1.0;
                 return has_sharp ? bicubic(x, b, (1.0 - b) / 2.0) : lanczos3(x);
             };
+            std::array<int, kSteps> before {};
+            std::array<int, kSteps> after {};
             for (size_t call = 0; call + 1 < sizes.size(); ++call) {
                 std::array<std::array<int, 2>, 2> plane_sizes {};
                 for (int i = 0; i < 2; ++i) {
@@ -1011,9 +1060,20 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                     const int length = to[axis];
                     const double part =
                         1.0 - static_cast<double>(from[axis]) / length;
+                    const double support = has_sharp ? 2.0 : 3.0;
+                    int taps = kTaps;
+                    if (shrinks) {
+                        taps = std::min(make_axis(filter, support, from[axis],
+                                                  length, whole)
+                                            .size,
+                                        from[axis]);
+                    }
+                    before[step] = from[axis];
+                    after[step] = length;
                     spec.axes[step] = axis;
+                    spec.taps[step] = taps;
                     plane.axis_at[step] = place();
-                    plane.axis_length[step] = length * (kTaps + 1);
+                    plane.axis_length[step] = length * (taps + 1);
                     for (int s = 0; s < (axis == 0 ? 2 : kSites); ++s) {
                         // Left of the middle or in it, and see GrainerPlane.
                         const double shift =
@@ -1022,19 +1082,22 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                             : s == 0  ? 0.5 - 1.0 / (2 << subsampling)
                                       : 0.0;
                         const ResizeAxis sampled =
-                            make_axis(filter, has_sharp ? 2.0 : 3.0, from[axis],
+                            make_axis(filter, support, from[axis],
                                       length, whole, shift * part);
                         for (int i = 0; i < length; ++i) {
                             const int first =
-                                std::min(sampled.first[i], from[axis] - kTaps);
+                                std::min(sampled.first[i], from[axis] - taps);
                             table.push_back(static_cast<uint32_t>(first));
-                            for (int k = 0; k < kTaps; ++k) {
+                            for (int k = 0; k < taps; ++k) {
                                 table.push_back(sampled.weight(i, first + k));
                             }
                         }
                     }
                     ++step;
                 }
+            }
+            if (shrinks) {
+                fit_tile(spec, before, after);
             }
         }
         if (type == kPerlin || type == kSimplex || type == kFbm) {
@@ -1078,6 +1141,14 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         // 8 bits hold the noise of 8 and 16-bit clips, as vs-noise cuts it off.
         const bool wide = whole && bits != 8 && bits != 16;
         const int per_word = !whole ? 1 : wide ? 2 : 4;
+        for (const NoisePlan & plan : noise) {
+            if (plan.size() > INT32_MAX ||
+                static_cast<uint64_t>(plan.size() / per_word) * 4 >
+                    d->gpu->limits.maxStorageBufferRange) {
+                return set_error("the grain is too large for this device. Take "
+                                 "a higher \"scale\".");
+            }
+        }
         GaussRandom random { .state = state };
         std::vector<float> above(noise[0].stride);
         std::array<int32_t, 2> data_at {};
@@ -1171,8 +1242,8 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         const auto groups = [](int samples, int each) {
             return static_cast<uint32_t>((samples + each - 1) / each);
         };
-        plane.grid_x = groups(plane.spec.width, tiled ? kTile : kLaneColumns);
-        plane.grid_y = groups(plane.spec.height, tiled ? kTile : kLaneRows);
+        plane.grid_x = groups(plane.spec.width, tiled ? plane.spec.tile : kLaneColumns);
+        plane.grid_y = groups(plane.spec.height, tiled ? plane.spec.tile : kLaneRows);
         if (auto e = vsfeel_plane_range_error(
                 strides[p > 0 ? 1 : 0], plane.spec.height, fmt.bytesPerSample,
                 *d->gpu, "a plane");
@@ -1216,30 +1287,34 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
                                    .shared_bytes = 8 };
     constexpr GpuWorkgroup average { .x = kAverageColumns, .shared_bytes = 8 };
     constexpr GpuWorkgroup tiles { .x = 256, .shared_bytes = 31384 };
-    const std::array<std::array<Kernel, 4>, 4> all_kernels {
-        std::array<Kernel, 4> {
+    const std::array<std::array<Kernel, 5>, 4> all_kernels {
+        std::array<Kernel, 5> {
             { { grainer_u8_spv, grainer_u8_spv_size, plain },
               { grainer_u8_scaled_spv, grainer_u8_scaled_spv_size, tiles },
               { grainer_u8_average_spv, grainer_u8_average_spv_size, average },
-              { grainer_u8_add_spv, grainer_u8_add_spv_size, plain } } },
-        std::array<Kernel, 4> {
+              { grainer_u8_add_spv, grainer_u8_add_spv_size, plain },
+              { grainer_u8_shrunk_spv, grainer_u8_shrunk_spv_size, tiles } } },
+        std::array<Kernel, 5> {
             { { grainer_u16_spv, grainer_u16_spv_size, plain },
               { grainer_u16_scaled_spv, grainer_u16_scaled_spv_size, tiles },
               { grainer_u16_average_spv, grainer_u16_average_spv_size,
                 average },
-              { grainer_u16_add_spv, grainer_u16_add_spv_size, plain } } },
-        std::array<Kernel, 4> {
+              { grainer_u16_add_spv, grainer_u16_add_spv_size, plain },
+              { grainer_u16_shrunk_spv, grainer_u16_shrunk_spv_size, tiles } } },
+        std::array<Kernel, 5> {
             { { grainer_f16_spv, grainer_f16_spv_size, plain },
               { grainer_f16_scaled_spv, grainer_f16_scaled_spv_size, tiles },
               { grainer_f16_average_spv, grainer_f16_average_spv_size,
                 average },
-              { grainer_f16_add_spv, grainer_f16_add_spv_size, plain } } },
-        std::array<Kernel, 4> {
+              { grainer_f16_add_spv, grainer_f16_add_spv_size, plain },
+              { grainer_f16_shrunk_spv, grainer_f16_shrunk_spv_size, tiles } } },
+        std::array<Kernel, 5> {
             { { grainer_f32_spv, grainer_f32_spv_size, plain },
               { grainer_f32_scaled_spv, grainer_f32_scaled_spv_size, tiles },
               { grainer_f32_average_spv, grainer_f32_average_spv_size,
                 average },
-              { grainer_f32_add_spv, grainer_f32_add_spv_size, plain } } }
+              { grainer_f32_add_spv, grainer_f32_add_spv_size, plain },
+              { grainer_f32_shrunk_spv, grainer_f32_shrunk_spv_size, tiles } } }
     };
     const auto & kernels = all_kernels[bits == 8    ? 0
                                        : whole      ? 1
@@ -1261,9 +1336,11 @@ static void create(const VSMap * in, VSMap * out, bool add_noise, VSCore * core,
         if (!plane.process) {
             continue;
         }
-        const Kernel & kernel = kernels[add_noise                       ? 3
-                                        : plane.spec.axes[0] != kNoAxis ? 1
-                                                                        : 0];
+        const bool tiled = plane.spec.axes[0] != kNoAxis;
+        const Kernel & kernel = kernels[add_noise          ? 3
+                                        : tiled && shrinks ? 4
+                                        : tiled            ? 1
+                                                           : 0];
         add(kernel, plane.spec, plane.last);
         if (plane.spec.level) {
             GrainerSpec sums = plane.spec;
