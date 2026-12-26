@@ -11,16 +11,17 @@ package docstring in ``__init__.py`` for usage examples.
 from __future__ import annotations
 
 import inspect
+import os
+import sys
 import threading
-from collections.abc import Callable, Generator, MutableMapping
+from collections.abc import Callable, Generator, MutableMapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import wraps
 from typing import TYPE_CHECKING, Any, Self
 
 if TYPE_CHECKING:
     import vapoursynth as vs
-
-    from .mlrt import VSFEEL
 
 __all__ = ["Backend", "FeelBackend"]
 
@@ -125,6 +126,7 @@ class _FeelBM3DPlugin:
     BM3Dv2 = BM3D
 
 
+@dataclass(init=False, repr=False, eq=False)  # so vsscale can name a keyword it cannot pass on
 class FeelBackend:
     """Backend for vs-jetpack's ``backend=`` arguments.
 
@@ -241,11 +243,43 @@ class FeelBackend:
         return self.EEDI3(clip, field, *args, **tclips).std.Transpose()
 
     @property
-    def VSFEEL(self) -> type[VSFEEL]:
-        """The backend for vsscale's ``ArtCNN``, which only takes its own classes."""
-        from .mlrt import VSFEEL
+    def __class__(self) -> type:  # type: ignore[override]
+        """Also a backend of vsscale, whose ``ArtCNN`` takes nothing else.
 
-        return VSFEEL
+        ``isinstance`` asks here, too. vsscale is not imported for it: whoever
+        passes this to ``ArtCNN`` has done that.
+        """
+        base = sys.modules.get("vsscale.mlrt.backend.base")
+        return type("FeelBackend", (type(self), base.Backend), {}) if base else type(self)
+
+    def inference(
+        self,
+        clips: vs.VideoNode | Sequence[vs.VideoNode],
+        network_path: str | os.PathLike[str],
+        /,
+        overlap: tuple[int, int],
+        tilesize: tuple[int, int],
+        *,
+        flexible: bool = False,
+        **kwargs: Any,
+    ) -> vs.VideoNode | list[vs.VideoNode]:
+        """Run ``core.vsfeel.Model``, called by vsscale's ``ArtCNN``.
+
+        With ``flexible``, every output plane is a clip of its own. A CPU clip
+        gives CPU clips back: vsscale joins them with CPU planes, and VapourSynth
+        refuses to mix the two.
+        """
+        import vapoursynth as vs
+
+        if flexible:
+            kwargs["flexible_output_prop"] = "Plane"
+        out = vs.core.vsfeel.Model(clips, network_path, overlap, tilesize, **kwargs)
+        planes = [out]
+        if flexible:
+            planes = [out["clip"].std.PropToClip(f"Plane{i}") for i in range(out["num_planes"])]
+        if not (clips if isinstance(clips, vs.VideoNode) else clips[0]).gpu_resident:
+            planes = [plane.std.GPUDownload() for plane in planes]
+        return planes if flexible else planes[0]
 
     @property
     def plugin(self) -> _FeelBM3DPlugin:

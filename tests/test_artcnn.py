@@ -360,18 +360,20 @@ def test_vsscale_backend(monkeypatch, tmp_path, gpu):
         clip = clip.std.GPUUpload()
 
     # tiles make no seams here
-    scaler = onnx.ArtCNN.C4F16(backend=Backend.VSFEEL, tiles=2)
+    scaler = onnx.ArtCNN.C4F16(backend=Backend, tiles=2)
     doubled = scaler.supersample(clip.std.ShufflePlanes(0, vs.GRAY))
     assert np.abs(_planes(doubled) - luma.run(picture[0, :1])).max() <= LIMIT
-    assert onnx.ArtCNN.C4F16(backend=Backend.VSFEEL()).supersample(clip).format.id == vs.YUV444PS
+    assert onnx.ArtCNN.C4F16(backend=Backend).supersample(clip).format.id == vs.YUV444PS
 
-    better = onnx.ArtCNN.R8F64_Chroma(backend=Backend.VSFEEL).scale(clip)
+    better = onnx.ArtCNN.R8F64_Chroma(backend=Backend).scale(clip)
     want = np.concatenate([picture[0, :1], chroma.run(picture[0]) - 0.5])
     assert np.abs(_planes(better) - want).max() <= LIMIT
 
     gray = clip.std.ShufflePlanes(0, vs.GRAY)
-    direct = Backend.VSFEEL().inference(gray, files["C4F16"], (0, 0), (gray.width, gray.height))
+    direct = Backend.inference(gray, files["C4F16"], (0, 0), (gray.width, gray.height))
     assert direct.gpu_resident == gpu
+    with pytest.raises(TypeError, match="unexpected keyword argument 'num_streams'"):
+        onnx.ArtCNN.C4F16(backend=Backend, num_streams=2)
 
 
 def _released():

@@ -17,10 +17,10 @@ import vsfeel
 from vsscale import ArtCNN
 from vstools import depth
 
-doubled = ArtCNN.R8F64(backend=vsfeel.Backend.VSFEEL).supersample(depth(clip, 32))
+doubled = ArtCNN.R8F64(backend=vsfeel.Backend).supersample(depth(clip, 32))
 
 # As the upscaler in feel_aa
-aa = vsfeel.feel_aa(depth(clip, 32), supersampler=ArtCNN.C4F32(backend=vsfeel.Backend.VSFEEL))
+aa = vsfeel.feel_aa(depth(clip, 32), supersampler=ArtCNN.C4F32(backend=vsfeel.Backend))
 ```
 
 vs-jetpack finds the model file and converts the clip for you, but accepts float clips only. A GPU clip returns a GPU clip. Because some of vs-jetpack's steps run on the CPU, a CPU clip returns a CPU clip.
