@@ -1817,8 +1817,11 @@ def vspipe_env() -> dict[str, str]:
     queue opted into: without it every GPU filter's download is a graphics-engine
     copy that competes with the kernel (+10-31% with it; `notes/BILATERAL.md`).
     Any other experimental flags the caller set are preserved.
+
+    vs-jetpack keeps the networks that TensorRT and MIGraphX have compiled next to the
+    script, which is in a new folder in every run, or with VSSCALE_GLOBAL in its cache.
     """
-    env = {**os.environ, "MANGOHUD": "0"}
+    env = {"VSSCALE_GLOBAL": "1", **os.environ, "MANGOHUD": "0"}
     flags = [f for f in env.get("RADV_EXPERIMENTAL", "").split(",") if f]
     if "transfer_queue" not in flags:
         flags.append("transfer_queue")
