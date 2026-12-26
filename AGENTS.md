@@ -457,6 +457,8 @@ tools/install.sh                 # configure + build + install, then hash-verify
 tools/install.sh -h              # -b build dir, -p plugin dir, -c build type
 ```
 
+It builds with one job per CPU core. `CMAKE_BUILD_PARALLEL_LEVEL` sets another number.
+
 That one command configures `build/` (Release) with CMake + `glslc` (the Vulkan
 shader compiler), compiles the plugin, copies `libvsfeel.so` into
 VapourSynth's plugin directory, and **fails unless the installed copy's sha256
