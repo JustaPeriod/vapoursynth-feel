@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `feel_aa`: the built-in Prewitt edge mask matches `based_aa` up to the edge of the frame, and `show_mask` returns a full-range clip
 - `feel_degrain`: the error for `blksize=8` with the default `refine` says what to change
 - FineDehalo: the error for a `blur` above 7 names an argument that exists
 - EEDI3, EEDI3H, and EEDI3AA no longer slow down on 2160p clips on an RTX 4090, which makes EEDI3 and EEDI3AA up to 3.3x faster there, and `feel_aa` 2.9x at 1080p

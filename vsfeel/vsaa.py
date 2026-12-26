@@ -239,20 +239,31 @@ class NNEDI3(_VsaaNNEDI3):
         return core.vsfeel.NNEDI3
 
 
-def _edge_mask(detector: Any, luma: vs.VideoNode) -> vs.VideoNode:
-    """Edge mask, on the GPU where ``core.std`` has it.
+def _edge_mask(detector: Any, luma: vs.VideoNode, mask_thr: float) -> vs.VideoNode:
+    """``based_aa``'s edge mask, on the GPU where there is a filter for it.
 
-    ``core.std`` matches the reference at the border and runs on the GPU, so
-    use it when available. Other detectors fall back to vsmasktools, which may
-    move frames back to the CPU.
+    ``BasedAA`` makes the default one exactly. ``core.std`` has other detectors, but
+    repeats the outermost row and column beyond the frame, where vsmasktools' plugin
+    mirrors around them. The rest comes from vsmasktools and may use the CPU.
     """
-    name = getattr(detector, "__name__", None) or type(detector).__name__
-    std_fn = getattr(core.std, name, None)
+    detector = EdgeDetect.ensure_obj(detector, feel_aa)
 
-    if std_fn is not None:
-        return std_fn(luma, None, 1.0)
+    if (
+        type(detector) is Prewitt
+        and luma.format.bits_per_sample in (16, 32)
+        and mask_thr in range(256)
+    ):
+        # It refuses interlaced frames, which the mask does not depend on.
+        mask = luma.std.RemoveFrameProps("_FieldBased")
+        mask = core.vsfeel.BasedAA(mask, mask_thr=int(mask_thr), show_mask=True)
+        return mask.std.CopyFrameProps(luma, props=["_FieldBased"])
 
-    return EdgeDetect.ensure_obj(detector, feel_aa).edgemask(luma)
+    std_fn = getattr(core.std, type(detector).__name__, None)
+    mask = detector.edgemask(luma) if std_fn is None else std_fn(luma, None, 1.0)
+    mask = Morpho.binarize_mask(mask, scale_mask(mask_thr, 8, 32))
+    # std.BoxBlur, not vsrgtools' box_blur: 1 code apart on integers, but on the GPU.
+    mask = core.std.BoxBlur(core.std.Maximum(mask), hradius=1, hpasses=1, vradius=1, vpasses=1)
+    return mask.std.SetFrameProps(_Range=1)
 
 
 def _has_params(func: Callable[..., Any], n: int) -> bool:
@@ -307,11 +318,7 @@ def feel_aa(
     luma = get_y(src)
 
     if mask is not False and not isinstance(mask, vs.VideoNode):
-        mask = _edge_mask(mask, luma)
-        mask = Morpho.binarize_mask(mask, scale_mask(mask_thr, 8, 32))
-        # std.BoxBlur, not vsrgtools' box_blur. Same on float, 1 code apart on
-        # int, and this one stays on the GPU.
-        mask = core.std.BoxBlur(core.std.Maximum(mask), hradius=1, hpasses=1, vradius=1, vpasses=1)
+        mask = _edge_mask(mask, luma, mask_thr)
 
         if show_mask:
             return mask

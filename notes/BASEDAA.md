@@ -49,8 +49,8 @@ What the reference does and the kernels copy:
   between two goes to the even one, and below 1.0 (`mask_thr=255`) they are twice as close.
 - The merge clamps the mask to 0 to 1. The search takes a given mask as it is.
 
-`feel_aa`'s own mask differs from `based_aa`'s and this one up to 3 pixels from the border, at 0.1%
-to 0.3% of the pixels of a 360p frame: its GPU filters treat what lies outside in another way.
+`feel_aa` takes its Prewitt mask from here. Its other detectors from `core.std` differ up to 3 pixels
+from the border: `core.std` repeats the outermost row, vsmasktools' plugin mirrors around it.
 
 Known differences to `based_aa` with vs-jetpack's plugins (nnedi3vk or znedi3, vszip's EEDI3,
 the exact Bilateral), 3 frames in 16 bit and f32: 79% to 92% of the masked pixels are equal, 99.1%
