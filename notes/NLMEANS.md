@@ -98,6 +98,9 @@ to f32 rounded once.
 - **The shared field is for one frame and a small radius.** It gains 14% (RTX 5070
   Ti Laptop) and 7% (Radeon 8060S) at `d=0 a=2` and nothing from `a=4`. At `d=1`
   its margin taxes 50 fields to save 12, and separate fields win by 9% and 34%.
+- **NVIDIA's driver 595 costs the 50 series 9% to 26%.** The same build and call on an
+  RTX 5070: 2066 / 2150 / 1522 fps (u16 / f16 / f32) with 595.91.07, and
+  2262 / 2480 / 2062 with 615.71.09.
 
 ## Historical
 
