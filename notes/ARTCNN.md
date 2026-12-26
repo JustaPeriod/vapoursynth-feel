@@ -53,19 +53,35 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
 
 - **Driver 595 has two oddities**: `R8F64` runs at 2.3 fps on an RTX 3060 with 595.91.07, against 3.4 with 580.126.09 and 3.5 with 620.73.04, on other machines of the same card. And on the 5090 and 5070 it is 74 dB from ONNX Runtime with 595, 88 dB with every other driver and card tried. Neither has a workaround.
 - **Explicit FP16 rounding**: `ENTRY_FIRST` (`F >= 32`) writes `f16vec4` directly so SPIR-V uses round-to-nearest-even, and `C4F32`/`R8F64` fold outer Winograd rows first, raising `R8F64` plain accuracy from 73.7–76.6 dB to 85.0–90.9 dB against CPU ORT FP32.
-- **TensorRT, for the record** (11.5.0.63, TensorRT-RTX 1.8.2.18, vs-jetpack 3.0.0, 2026-12-26). The page compares with ncnn, which runs on every GPU. fps at 1080p, 32-bit float, 16 requests, ours with its frames in video memory and TensorRT with them in RAM; with half floats one stream is up to 32% faster on the 5090, up to 16% on the 5070 Ti, and within 5% elsewhere. ours / one stream (vs-jetpack's default) / two streams / TensorRT-RTX:
+- **Against TensorRT at its best** (TensorRT 11.5.0.63, TensorRT-RTX 1.8.2.18, vs-jetpack 3.0.0 with `fp16=True`, 1080p, half-float clips, 16 requests, both orders, 2026-12-26). fps, ours / our cooperative matrix path / TensorRT / TensorRT-RTX, with the fewest streams within 2% of the fastest in brackets. From RAM to RAM:
 
   | Card (driver) | `C4F16` | `C4F32` | `R8F64` |
   |---|---|---|---|
-  | RTX 5090 (595.91.07) | 966 / 243 / 365 / 235 | 407 / 214 / 346 / 200 | 23.7 / 41.6 / 44.6 / 62.0 |
-  | RTX 4090 (595.99.02) | 843 / 328 / 372 / 335 | 297 / 250 / 359 / 240 | 15.4 / 42.1 / 45.3 / 48.9 |
-  | RTX 5070 Ti (615.78.08) | 512 / 268 / 285 / 268 | 236 / 205 / 253 / 194 | 13.7 / 22.6 / 23.5 / 33.4 |
-  | RTX 5070 (595.91.07) | 348 / 247 / 313 / 227 | 143 / 179 / 275 / 162 | 8.2 / 15.8 / 16.3 / 23.1 |
-  | RTX 4070 (615.71.09) | 305 / 228 / 394 / 221 | 122 / 159 / 185 / 141 | 7.7 / 16.5 / 16.7 / 20.7 |
-  | RTX 3060 (580.126.09) | 162 / 110 / 200 / 103 | 61 / 75 / 109 / 70 | 3.4 / 8.6 / 8.8 / 9.4 |
-  | RTX 2080 Ti (595.112.07) | 180 / 142 / 260 / --- | 49 / 104 / 168 / --- | 3.9 / 13.4 / 14.2 / --- |
+  | RTX 5090 (595.112.07) | 939 / 979 / 766 (4) / 630 (3) | 432 / 835 / 663 (4) / 512 (3) | 24.4 / 62.3 / 44.2 (2) / 69.3 (2) |
+  | RTX 4090 (620.70.06) | 611 / 955 / 832 (4) / 821 (3) | 300 / 432 / 438 (2) / 457 (3) | 20.3 / 45.9 / 40.2 (1) / 53.1 (2) |
+  | RTX 5070 Ti (615.71.09) | 515 / 997 / 764 (3) / 621 (3) | 228 / 437 / 403 (2) / 315 (2) | 13.6 / 33.6 / 22.6 (2) / 34.0 (2) |
+  | RTX 5070 (595.99.02) | 355 / 901 / 598 (2) / 436 (2) | 144 / 324 / 288 (2) / 233 (2) | 8.1 / 22.2 / 16.1 (2) / 23.9 (2) |
+  | RTX 4070 (595.112.07) | 249 / 409 / 441 (3) / 399 (3) | 109 / 205 / 206 (2) / 193 (2) | 5.7 / 19.3 / 16.7 (2) / 21.5 (2) |
+  | RTX 3060 (620.73.04) | 139 / 255 / 238 (3) / 202 (3) | 54.9 / 119 / 98.8 (2) / 96.9 (2) | 3.3 / 9.4 / 8.5 (4) / 9.7 (3) |
+  | RTX 2080 Ti (595.112.07) | 172 / --- / 345 (3) / --- | 70.1 / --- / 175 (3) / --- | 3.9 / --- / 14.9 (3) / --- |
+  | RTX 5070 Ti Laptop, 140 W (615.78.08) | 326 / 710 / 459 (3) / 326 (2) | 135 / 249 / 221 (2) / 181 (2) | 7.8 / 19.5 / 13.5 (2) / 19.4 (2) |
 
-  The laptop's RTX 5070 Ti (615.78.08, 140 W, RAM to RAM, 4 requests): 326 / 235 / 411 / 201, 134 / 157 / 221 / 137, 7.8 / 13.0 / 13.4 / 18.4, and our cooperative matrix path 428, 245, 19.3. TensorRT-RTX refuses Turing. `R8F64` is where TensorRT leads everywhere. It uses the tensor cores, and on the laptop our path that does so too is ahead of it.
+  With frames that stay on the GPU on both sides, TensorRT through vs-mlrt pull request Ichunjo/vs-mlrt#1:
+
+  | Card (driver) | `C4F16` | `C4F32` | `R8F64` |
+  |---|---|---|---|
+  | RTX 5090 (595.112.07) | 1037 / 2263 / 1508 (1) / 1124 (1) | 433 / 857 / 719 (3) / 548 (2) | 24.4 / 62.5 / 43.8 (3) / 68.1 (1) |
+  | RTX 4090 (620.70.06) | 900 / 2030 / 856 (1) / 858 (1) | 334 / 568 / 437 (1) / 450 (3) | 20.4 / 47.0 / 42.0 (1) / 52.4 (1) |
+  | RTX 5070 Ti (615.71.09) | 517 / 1218 / 756 (1) / 580 (2) | 229 / 440 / 387 (3) / 301 (2) | 13.6 / 33.8 / 23.4 (3) / 33.7 (3) |
+  | RTX 5070 (595.99.02) | 359 / 925 / 558 (1) / 415 (2) | 145 / 325 / 276 (1) / 225 (1) | 8.0 / 22.3 / 16.3 (3) / 23.6 (1) |
+  | RTX 4070 (595.112.07) | 332 / 758 / 418 (1) / 377 (1) | 120 / 265 / 217 (1) / 186 (1) | 5.7 / 19.7 / 17.2 (3) / 21.5 (1) |
+  | RTX 3060 (620.73.04) | 156 / 341 / 229 (1) / 193 (3) | 57.9 / 137 / 109 (1) / 94.7 (1) | 3.3 / 9.6 / 8.5 (1) / 9.5 (1) |
+  | RTX 2080 Ti (595.112.07) | 197 / --- / 324 (1) / --- | 74.0 / --- / 172 (1) / --- | 4.0 / --- / 14.7 (1) / --- |
+  | RTX 5070 Ti Laptop, 140 W (615.78.08) | 328 / 728 / 462 (2) / 331 (1) | 135 / 250 / 214 (1) / 177 (1) | 7.8 / 19.3 / 13.3 (1) / 19.3 (1) |
+
+  TensorRT-RTX refuses Turing, and our matrix path is off there, see below.
+- **Where TensorRT loses time**: with one stream the card idles during the copies. On the 5070 Ti laptop an inference takes 1.99 ms for `C4F16`, 4.42 for `C4F32` and 74.4 for `R8F64`, the upload 0.29 and the download 1.16. More streams, or frames that stay on the GPU, overlap them.
+- **Clip format**: TensorRT works in half floats, and vs-jetpack converts other clips on the CPU. On the 5070 Ti `C4F16` drops from 792 to 364 fps with 32-bit float clips, ours from 514 to 511. Compare with half-float clips.
 - **Cooperative matrix path** (`VSFEEL_ARTCNN_COOPMAT=1`): uses `VK_KHR_cooperative_matrix` 16x16x16 FP16 Winograd and 16x8x16 FP32 tail. Stays opt-in because stock VapourSynth Vulkan does not yet enable the device extension.
 - **Turing never takes the matrix path**, not even with the switch: `C4F32` and `R8F64` came out wrong on an RTX 2080 Ti. It's a bug in NVIDIA's compiler for that generation, confirmed by one of its engineers in ggml-org/llama.cpp#19075; llama.cpp turned its path off there, too (#19290).
 
@@ -77,6 +93,7 @@ Peak 16-request VRAM screens on RTX 5070 Ti Laptop (`GRAY16` / `YUV444P16`, defa
 
 ## Open work
 
+- **Our copies cost more than TensorRT's on some hosts.** On an RTX 4070 with 8 PCIe 4.0 lanes and a Ryzen 9 3950X (driver 595.112.07, 2026-12-26), `C4F16` drops from 332 fps with frames on the GPU to 249 from RAM to RAM, and the matrix path from 758 to 409, while TensorRT keeps its speed (418 and 441). On an RTX 5070 Ti with a Ryzen 9 9950X our normal path loses nothing (512 to 515), the matrix path 1218 to 997. On the 4070 the times nearly add up (3.0 ms on the GPU and 1.2 for the download, against 4.0), as if the download waited for the shader. Not traced.
 - Enable `VK_KHR_cooperative_matrix` by default once VapourSynth's Vulkan core requests the extension, enables `cooperativeMatrixFeatures`, and exposes enabled device extensions to plugins.
 - `feel_aa` could use `Backend.VSFEEL` by default. Its frames would still go through RAM, because vsscale clamps the clip with `vszip.Limiter` before any backend sees it; calling `Model` directly there would avoid that and allow 16-bit input.
 - Cooperative matrices for 96 channels: `ENTRY_WINO_COOPMAT` splits the channels over 1 or 2 subgroups, which 6 blocks of 16 don't fit.
