@@ -4,7 +4,7 @@ Runs the [ArtCNN](https://github.com/Artoriuz/ArtCNN) neural networks by Artoriu
 
 ArtCNN doubles the size of anime, or repairs chroma (color planes) and JPEG damage at the original size. Model works like a [vs-mlrt](https://github.com/AmusementClub/vs-mlrt) plugin, so [vs-jetpack](https://github.com/Jaded-Encoding-Thaumaturgy/vs-jetpack) can use it for its `ArtCNN` scalers without a separate runtime. New ONNX files work right away if they use the same layout.
 
-At 1080p on an RTX 5070 Ti Laptop, `R8F64` runs at about 8 fps and `R16F96` at about a fifth of that, while `C4F32` (about 135 fps) and `C4F16` (about 325 fps) are much faster. On NVIDIA cards, TensorRT is faster for `C4F32` and `R8F64`, and for `C4F16` on most cards. See [Performance](../performance.md) for other cards and a comparison with TensorRT and MIGraphX.
+At 1080p on an RTX 5070 Ti Laptop, `R8F64` runs at about 8 fps and `R16F96` at about a fifth of that, while `C4F32` (about 135 fps) and `C4F16` (about 325 fps) are much faster. On NVIDIA cards with f16 clips, TensorRT is faster for `C4F32` and `R8F64`, and for `C4F16` on most cards. See [Performance](../performance.md) for other cards and a comparison with TensorRT and MIGraphX.
 
 ## With vs-jetpack
 
@@ -23,7 +23,7 @@ doubled = ArtCNN.R8F64(backend=vsfeel.Backend).supersample(depth(clip, 32))
 aa = vsfeel.feel_aa(depth(clip, 32), supersampler=ArtCNN.C4F32(backend=vsfeel.Backend))
 ```
 
-vs-jetpack finds the model file and converts the clip for you, but accepts float clips only. A GPU clip returns a GPU clip. Because some of vs-jetpack's steps run on the CPU, a CPU clip returns a CPU clip.
+vs-jetpack finds the model file and converts the clip for you, but accepts float clips only. Some of vs-jetpack's steps run on the CPU, so the result can be a CPU clip even if you pass a GPU clip.
 
 ## On its own
 
