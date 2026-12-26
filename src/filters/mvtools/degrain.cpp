@@ -72,9 +72,11 @@ struct DegrainData {
     MvSuperGeometry super_geometry;
     const VSVideoInfo * vi {};
     VSVideoInfo out_vi {};
-    // The frames made from each one of the clip: kAverage, or the directions in the
-    // order of time, with kClip in the middle if there are several.
+    // The frames made from each one of the clip: kAverage, or the directions. If there
+    // are several, they are in the order of time with kClip in the middle, or with
+    // interleave=0 in that of the vectors.
     std::vector<int> shows { kAverage };
+    bool interleave {}; // they share the frame's duration
     // Of frame 0, which every other frame must match, up to the radius.
     MvVectors first;
 
@@ -186,7 +188,7 @@ static bool uses(const DegrainData * d, int show, int i, int n) {
 // Several frames in place of one share its duration, as after std.Interleave.
 static VSFrame * share_duration(const DegrainData * d, VSFrame * frame,
                                 const VSAPI * vsapi) {
-    if (d->shows.size() == 1) {
+    if (!d->interleave) {
         return frame;
     }
     VSMap * props = vsapi->getFramePropertiesRW(frame);
@@ -650,9 +652,14 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out, void * userData,
     if (d->compensate) {
         d->shows.resize(static_cast<size_t>(dirs));
         std::iota(d->shows.begin(), d->shows.end(), 0);
-        const auto delta = [&](int i) { return d->first.direction[i].delta; };
-        std::ranges::sort(d->shows, {}, delta);
-        if (dirs > 1) {
+        const int64_t interleave =
+            vsapi->mapGetInt(in, "interleave", 0, &error);
+        d->interleave = dirs > 1 && (error || interleave != 0);
+        if (d->interleave) {
+            const auto delta = [&](int i) {
+                return d->first.direction[i].delta;
+            };
+            std::ranges::sort(d->shows, {}, delta);
             d->shows.insert(std::ranges::lower_bound(d->shows, 0, {}, delta),
                             kClip);
         }
@@ -663,7 +670,9 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out, void * userData,
                              " frames come out for each one.");
         }
         d->out_vi.numFrames *= group;
-        vsh::muldivRational(&d->out_vi.fpsNum, &d->out_vi.fpsDen, group, 1);
+        if (d->interleave) {
+            vsh::muldivRational(&d->out_vi.fpsNum, &d->out_vi.fpsDen, group, 1);
+        }
     }
 
     // A value for luma and one for chroma, which defaults to luma's.
@@ -1003,7 +1012,33 @@ static void VS_CC DegrainCreate(const VSMap * in, VSMap * out, void * userData,
         vsapi->mapSetError(out, message.c_str());
         return;
     }
-    vsapi->mapConsumeNode(out, "clip", result, maAppend);
+    const size_t clips = data->interleave ? 1 : data->shows.size();
+    if (clips == 1) {
+        vsapi->mapConsumeNode(out, "clip", result, maAppend);
+        return;
+    }
+
+    // A clip for each direction. They never share a frame, so the cache that several
+    // consumers bring would keep frames for nobody.
+    vsapi->setCacheMode(result, cmForceDisable);
+    VSMap * args = vsapi->createMap();
+    vsapi->mapConsumeNode(args, "clip", result, maReplace);
+    vsapi->mapSetInt(args, "cycle", static_cast<int64_t>(clips), maReplace);
+    vsapi->mapSetInt(args, "modify_duration", 0, maReplace);
+    for (size_t i = 0; i < clips && !vsapi->mapGetError(out); ++i) {
+        vsapi->mapSetInt(args, "offsets", static_cast<int64_t>(i), maReplace);
+        VSMap * one = vsapi->invoke(
+            vsapi->getPluginByID(VSH_STD_PLUGIN_ID, core), "SelectEvery", args);
+        if (const char * failed = vsapi->mapGetError(one)) {
+            vsapi->mapSetError(out, failed);
+        } else {
+            vsapi->mapConsumeNode(out, "clip",
+                                  vsapi->mapGetNode(one, "clip", 0, nullptr),
+                                  maAppend);
+        }
+        vsapi->freeMap(one);
+    }
+    vsapi->freeMap(args);
 }
 
 // ---------------------------------------------------------------------------
@@ -1034,7 +1069,8 @@ void vsfeel_register_degrain(const VSPLUGINAPI * vspapi, VSPlugin * plugin) {
                              "thsad:int:opt;"
                              "time:float:opt;"
                              "thscd1:int:opt;"
-                             "thscd2:float:opt;",
-                             "clip:vnode:gpu;", DegrainCreate, names[1],
+                             "thscd2:float:opt;"
+                             "interleave:int:opt;",
+                             "clip:vnode[]:gpu;", DegrainCreate, names[1],
                              plugin);
 }

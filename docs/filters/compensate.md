@@ -12,14 +12,16 @@ core.vsfeel.Compensate(
     int thsad=10000,
     float time=100.0,
     int thscd1=400,
-    float thscd2=51.0]
+    float thscd2=51.0,
+    int interleave=1]
 )
 ```
 
 ## What You Get
 
 - **With vectors from [AnalyseMany](analysemany.md):** `2 * radius + 1` frames for every frame of `clip`, in order of time. The middle one is the frame itself, and the others are its neighbors, moved to match it. Run a temporal denoiser on this clip, then keep the middle frames with `std.SelectEvery`.
-- **With vectors from [Analyse](analyse.md):** one frame for every frame of `clip`, the neighbor at `delta`, moved to match it.
+- **With vectors from AnalyseMany and `interleave=0`:** a list with a clip for each neighbor, without `clip` itself: the next frame, the previous one, the second next, the second previous, and so on. Each clip has the length and frame rate of `clip`.
+- **With vectors from [Analyse](analyse.md):** one frame for every frame of `clip`, moved to match it. Which neighbor it comes from was chosen with `delta` in Analyse.
 
 Where there is no neighbor, or a scene cut lies in between, you get the frame of `clip` itself.
 
@@ -35,6 +37,8 @@ Where there is no neighbor, or a scene cut lies in between, you get the frame of
     (float, default: 100.0, range: 0..100): How far to move the blocks, as a percentage of their motion.
 - ### `thscd1`, `thscd2`
     (int / float, defaults: 400, 51.0, ranges: 0..16320, 0..100): Scene-change detection limits. `thscd1` is the difference (same scale as `thsad`) that marks a block as changed, and `thscd2` is the percentage of changed blocks that triggers a scene change.
+- ### `interleave`
+    (int, default: 1): Set to `0` to get the neighbors as separate clips. Clips you don't use are not computed. No effect with vectors from Analyse, which give one clip either way.
 
 Accepts gray and YUV clips with 8 to 16-bit integers, half, or 32-bit float. See also [Differences from MVUtensils](super.md#differences-from-mvutensils).
 
@@ -50,3 +54,9 @@ denoised = core.std.SelectEvery(denoised, cycle=3, offsets=1)
 ```
 
 With another `radius`, use `tbsize=2 * radius + 1`, `cycle=2 * radius + 1`, and `offsets=radius`.
+
+```python
+# Median of each frame and its two neighbors, which removes spots that last one frame
+following, previous = core.vsfeel.Compensate(clip, prepared, vectors, interleave=0)
+cleaned = core.std.Expr([clip, following, previous], "x y min x y max z min max")
+```

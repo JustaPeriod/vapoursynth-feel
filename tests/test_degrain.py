@@ -99,11 +99,11 @@ def test_super_matches_reference(fmt, size, args):
             assert worst <= (FLOAT_TOL if fmt.endswith("S") else 0), f"level {level}, plane {p}"
 
 
-def search(clip, tr, blksize, **args):
+def search(clip, tr, blksize, delta=1, **args):
     grid = blocks(blksize)
     grid["overlap"] = args.pop("overlap", grid["overlap"])
     sup = core.mvu.Super(clip, **grid, **args)
-    return sup, core.mvu.AnalyseMany(sup, radius=tr, mvlambda=100, **grid)
+    return sup, core.mvu.AnalyseMany(sup, radius=tr, delta=delta, mvlambda=100, **grid)
 
 
 def compare(clip, tr, blksize, tmp_path, general=False, **args):
@@ -275,19 +275,51 @@ def test_compensate_scene_changes(args, tmp_path):
     assert 0 < moved < 14
 
 
-def test_compensate_one_direction(tmp_path):
-    """Vectors of one direction, from vsfeel's own search, give a frame for each one."""
-    clip = core.std.GPUUpload(make_clip("YUV420P16", (320, 180))[:4])
-    sup = core.vsfeel.Super(clip, **blocks(16))
-    vectors = core.vsfeel.AnalyseMany(sup, radius=1)
-    both, inserted = transfers(lambda: core.vsfeel.Compensate(clip, sup, vectors))
-    assert both.gpu_resident and not inserted, inserted
-    for delta, at in ((-1, 0), (1, 2)):
-        one = core.vsfeel.Compensate(clip, sup, core.vsfeel.Analyse(sup, delta=delta))
-        assert (one.num_frames, one.fps) == (clip.num_frames, clip.fps)
-        side = core.std.SelectEvery(both, 3, at)
+@pytest.mark.parametrize("tr,delta", [(1, 1), (2, 1), (2, 2)])
+def test_compensate_separate_clips(tr, delta, tmp_path):
+    """With ``interleave=0`` MVUtensils' clips, in the order of its vectors, properties and all."""
+    clip = noise("YUV420P16", (202, 122), 7).std.AssumeFPS(fpsnum=24000, fpsden=1001)
+    clip = clip.std.SetFrameProps(_DurationNum=2002, _DurationDen=48000)
+    sup, vectors = search(clip, tr, 16, delta=delta)
+    expected = [core.mvu.Compensate(clip, sup, v, **ALL) for v in vectors]
+    actual = core.vsfeel.Compensate(
+        clip,
+        core.vsfeel.Super(clip, **blocks(16)),
+        vectors_from_mvu(vectors),
+        interleave=0,
+        **ALL,
+    )
+    assert len(actual) == len(expected) == 2 * tr
+    for i, (x, y) in enumerate(zip(actual, expected, strict=True)):
+        assert (x.num_frames, x.fps) == (y.num_frames, y.fps) == (clip.num_frames, clip.fps)
+        away = delta * (i // 2 + 1) * (1 - 2 * (i % 2))
         for n in range(clip.num_frames):
-            assert_same(pixels(one, n), pixels(side, n), tmp_path, f"delta {delta}, frame {n}")
+            assert_same(pixels(x, n), pixels(y, n), tmp_path, f"clip {i}, frame {n}")
+            moved = not np.array_equal(pixels(x, n)[0], pixels(clip, n)[0])
+            assert moved == (0 <= n + away < clip.num_frames)
+            with cpu_node(x).get_frame(n) as a, y.get_frame(n) as b:
+                assert dict(a.props) == dict(b.props)
+
+
+def test_compensate_one_direction(tmp_path):
+    """Vectors of one direction, from vsfeel's own search, give one clip either way."""
+    clip = core.std.GPUUpload(make_clip("YUV420P16", (320, 180))[:6])
+    sup = core.vsfeel.Super(clip, **blocks(16))
+    vectors = core.vsfeel.AnalyseMany(sup, radius=2)
+    (group, *apart), inserted = transfers(
+        lambda: [
+            core.vsfeel.Compensate(clip, sup, vectors),
+            *core.vsfeel.Compensate(clip, sup, vectors, interleave=0),
+        ]
+    )
+    assert all(x.gpu_resident for x in (group, *apart)) and not inserted, inserted
+    for delta, side in zip((1, -1, 2, -2), apart, strict=True):
+        one = core.vsfeel.Analyse(sup, delta=delta)
+        ones = [core.vsfeel.Compensate(clip, sup, one, interleave=x) for x in (0, 1)]
+        assert all((x.num_frames, x.fps) == (clip.num_frames, clip.fps) for x in ones)
+        for n in range(clip.num_frames):
+            for x in (ones[1], side, core.std.SelectEvery(group, 5, 2 + delta)):
+                assert_same(pixels(ones[0], n), pixels(x, n), tmp_path, f"{delta}, frame {n}")
 
 
 def test_compensate_half_is_rounded_float(tmp_path):
