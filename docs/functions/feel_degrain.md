@@ -42,7 +42,7 @@ vsfeel.feel_degrain(
 - ### `overlap_div`
     (int, default: 2, or two values): Which part of a block overlaps the next one: `2` is a half (the most), `4` a quarter, and `0` none. Less overlap runs faster.
 - ### `refine`
-    (int, default: 1): How many times to split blocks in half after the first search, down to 8x8.
+    (int, default: 1): How many times to split blocks in half after the first search. The last blocks must be 8x8 or larger, so the most is `0` with `blksize=8`, `1` with `16`, and `2` with `32`. `mc_degrain` goes on to 4x4 blocks, so `mc_degrain(clip, blksize=8)` needs `refine=0` here, and the result is not the same.
 - ### `thsad`, `thsad2`
     (defaults: 400, `thsad`): How different a neighboring block can be and still get averaged in, as one value or `(luma, chroma)` (brightness and color). Higher values remove more noise, and `thsad2` sets the limit for the farthest frames when `tr` is above `1`.
 - ### `thsad_recalc`
