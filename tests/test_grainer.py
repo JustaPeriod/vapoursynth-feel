@@ -182,6 +182,15 @@ def test_scale_down_to_small_planes(size):
             assert_matches(grey(fmt, *size), "gauss", (2,), scale=scale, protect_neutral_chroma=0)
 
 
+@pytest.mark.parametrize("scale", [[0.3, 0.3], [0.6, 0.6], [0.65, 0.65]], ids=str)
+def test_scale_down_in_tiles_that_leave_one_lane_alone(scale):
+    """17, 31, and 33 samples wide. With them a loop before a barrier hung an RTX 5070 Ti and
+    an RTX 5090, where one lane of 32 took one turn more than the others."""
+    clip = make_clip("GRAY8")
+    for kwargs in ({}, {"norm_brightness": 1}):
+        assert_matches(clip, "gauss", (2,), scale=scale, temporal=[0.4, 1], **kwargs)
+
+
 def test_scale_down_in_several_submissions():
     """A slow frame goes out in parts, here for a GPU with one compute unit, and the averages
     of its planes go from one part to the next."""

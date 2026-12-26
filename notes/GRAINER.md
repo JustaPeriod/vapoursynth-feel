@@ -41,6 +41,15 @@ to be drawn in turn.
   shared memory is the same 31 KB, and `fit_tile` takes the largest tile that fits: 31x31 at 0.5
   and 15x15 at 0.25, or 27x27 and 14x14 with `temporal`. It serves mixed axes too: where one goes
   up in two passes, the other goes down in two.
+- **Every lane takes as many turns in a loop over a tile** (`LOOP_END`). Before that, `temporal` with
+  tiles of 17, 31, or 33 hung an RTX 5070 Ti (620.73.04) and an RTX 5090 (620.85.02) with Xid 109:
+  there exactly one lane of a group of 32 took one turn more than the others in the loop before the
+  barrier at the end of a frame. Measured by changing nothing but the tile: 14, 15, 16, 18, 19, 29,
+  30, and 32 were right. With 15 the other lanes take no turn at all, and the last loop of the
+  kernel, which no loop surrounds, was right with 31. No access was out of bounds,
+  and an RTX 3060 (620.70.06) and Radeons never hung. The loops over lines have that shape too in
+  cases that were right, but their length isn't a constant. The kernel for larger scales always has
+  tiles of 39, where 17 lanes go on.
 - **0.25 is where `scale` ends.** vs-jetpack has no limit there: it scales down in one pass, whatever
   the ratio. Here a sample at 0.25 takes 29 samples of grain, 16 for its share of the layer and
   the rest for the overlap of the tiles. What is left of gauss has 22% of its deviation. Its noise
@@ -166,6 +175,7 @@ within 2.4 standard errors of 0, and the spectrum is flat.
 - **2026-12-24 — first version.**
 - **2026-12-26 — flags in a pair of `protect_edges`.** They were read as limits of 0 and 1, which
   left no grain. No perf change.
+- **2026-12-26 — `scale` below 1 hung RTX 50 cards in its first form**, see `LOOP_END`.
 - **2026-12-26 — `scale` below 1.** The other kernels keep their instructions, no perf change.
 
 ## Open work
@@ -174,6 +184,9 @@ within 2.4 standard errors of 0, and the spectrum is flat.
 
 ## Do not retry
 
+- **`[[unroll]]` on the loop over the frames instead of `LOOP_END`**: it cured the hang too, but it is
+  a hint, and the loop is still there in the SPIR-V. The steps written out, a barrier after each one,
+  no private arrays, and clamps on every index didn't help.
 - **Permutations of a frame in shared memory**: up to 13% slower for perlin and simplex on the
   RTX 3060, 2% faster for fbm_simplex.
 

@@ -110,6 +110,18 @@ grained = core.vsfeel.Grainer(clip, 2, temporal=[0.25, 2], luma_scaling=8)
 grained = core.vsfeel.Grainer(clip, [1.65, 0.65], type="perlin", size=3.0, seed=333)
 ```
 
+To change the grain with a function of your own before it is added, as `post_process` does:
+
+```python
+# Instead of post_process: filter the grain before adding it
+clip = core.std.GPUUpload(clip)  # MergeDiff needs both clips in the same place
+grain = core.vsfeel.Grainer(clip, [3, 1], neutral_out=1, protect_neutral_chroma=0)
+grain = core.std.BoxBlur(grain, hradius=1, vradius=1)
+grained = core.std.MergeDiff(clip, grain)
+```
+
+This matches vs-jetpack when `protect_neutral_chroma` (on by default for YUV in both) and `luma_scaling` are off, because vs-jetpack applies them after `post_process` while here they are already in `grain`. With `planes`, pass the same `planes` to `MergeDiff`, and wrap `grain` with `core.std.GPUUpload(grain)` if your function returns a CPU clip.
+
 - `gauss`, `perlin`, `simplex`, and `fbm_simplex` match the original output apart from rounding. `poisson` looks the same, though individual grains fall in different positions.
 - vs-noise reads out-of-bounds memory in two cases, so output differs there: 1 in 256 rows of `perlin`, and the green and blue planes of RGB clips with `perlin`, `simplex`, and `fbm_simplex` unless `static=True`.
 - `poisson` and `placebo` on float clips, as well as negative `luma_scaling`, work here but not in vs-jetpack.

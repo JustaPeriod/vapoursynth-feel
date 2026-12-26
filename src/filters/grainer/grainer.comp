@@ -435,6 +435,11 @@ layout(local_size_x = LANES) in;
 #if defined(SHRUNK)
 const int MOST_TAPS = 24;
 shared NUM layer[7844]; // `total` and `own` too
+// Where a loop over a tile ends: every lane takes as many turns. If one lane of a group of
+// 32 took one more before a barrier, NVIDIA's driver 620 could hang (see the notes).
+const int TURNS = (TILE * TILE + LANES - 1) / LANES;
+#define LOOP_END (TURNS * LANES)
+#define IF_IN_TILE(i) if ((i) < TILE * TILE)
 #define TOTAL(i) layer[TOTAL_AT + (i)]
 #define OWN(i) layer[TOTAL_AT + TILE * TILE + (i)]
 #define SIDE_OF(part) ((part) == 0 ? SIDE_0 : SIDE_1)
@@ -450,6 +455,8 @@ const int MOST_TAPS = 6;
 shared NUM layer[2 * SIDE * SIDE];
 shared NUM own[KEPT];
 shared NUM total[KEPT];
+#define LOOP_END (TILE * TILE) // 39 * 39 doesn't leave one lane alone
+#define IF_IN_TILE(i)
 #define TOTAL(i) total[i]
 #define OWN(i) own[i]
 #define SIDE_OF(part) SIDE
@@ -565,18 +572,20 @@ void main() {
             }
         }
         if (RADIUS > 0) {
-            for (int i = lane; i < TILE * TILE; i += LANES) {
-                const NUM v = layer[source + i / TILE * SIDE_OF(source) + i % TILE];
-                TOTAL(i) = k == 0 ? v : TOTAL(i) + v;
-                if (k == RADIUS) {
-                    OWN(i) = v;
+            for (int i = lane; i < LOOP_END; i += LANES) {
+                IF_IN_TILE(i) {
+                    const NUM v = layer[source + i / TILE * SIDE_OF(source) + i % TILE];
+                    TOTAL(i) = k == 0 ? v : TOTAL(i) + v;
+                    if (k == RADIUS) {
+                        OWN(i) = v;
+                    }
                 }
             }
             barrier();
         }
     }
     int part = 0;
-    for (int i = lane; i < TILE * TILE; i += LANES) {
+    for (int i = lane; i < LOOP_END; i += LANES) {
         const ivec2 at = ivec2(i % TILE, i / TILE);
         if (at.x < size.x && at.y < size.y) {
             NUM d;
