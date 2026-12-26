@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- FineDehalo: the error for a `blur` above 7 names an argument that exists
 - EEDI3, EEDI3H, and EEDI3AA no longer slow down on 2160p clips on an RTX 4090, which makes EEDI3 and EEDI3AA up to 3.3x faster there, and `feel_aa` 2.9x at 1080p
 
 ## [v2.0.0] - 2026-12-25

@@ -641,8 +641,11 @@ static void VS_CC DehaloCreate(const VSMap * in, VSMap * out, void * userData,
         s.blurred = d->given[0] != nullptr;
         sigmas[p] = get_float("blur", p, 1.4);
         if (!(sigmas[p] > 0.0 && sigmas[p] <= kMaxSigma)) {
-            return set_error("\"blur\" must be above 0 and at most 7, use "
-                             "\"blurred\" for a wider one.");
+            return set_error(
+                "\"blur\" must be above 0 and at most 7. For a wider one, "s +
+                (fine ? "pass \"dehaloed\", made by DehaloAlpha with its "
+                        "\"blurred\"."
+                      : "pass \"blurred\"."));
         }
         // vsrgtools' radius for a sigma.
         s.radius =
