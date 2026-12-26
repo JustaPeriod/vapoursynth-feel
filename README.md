@@ -10,8 +10,8 @@ Filter descriptions, parameters, and examples are in the [documentation](https:/
 # Filters only
 pip install vapoursynth-feel
 
-# With the Python functions (installs vs-jetpack)
-pip install vapoursynth-feel[jetpack]
+# With the Python functions (installs vs-jetpack, some of whose plugins aren't on PyPI)
+pip install vapoursynth-feel[jetpack] --extra-index-url https://jaded-encoding-thaumaturgy.github.io/vs-wheels/simple
 ```
 
 ## Performance
