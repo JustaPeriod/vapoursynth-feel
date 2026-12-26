@@ -63,9 +63,15 @@ struct Tuning {
     // Whether Deblock's threads walk down strips of the picture instead of taking an
     // 8x8 block each.
     bool deblock_strips = false;
+
+    // Most scratch memory in a batch of EEDI3, and of EEDI3H or EEDI3AA, in MiB.
+    // 0 leaves it at a share of the VRAM.
+    int eedi3_batch_mib = 0;
+    int eedi3h_batch_mib = 0;
 };
 
-constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps) {
+constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps,
+                            uint32_t compute_units) {
     Tuning t;
     if (vendor == 0x1002 && driver == kDriverRadv) {
         // Measured on a 7900 XTX. Another AMD driver compiles the kernels
@@ -101,6 +107,11 @@ constexpr Tuning tuning_for(uint32_t vendor, uint32_t driver, uint32_t warps) {
         }
         // notes/DEBLOCK.md. A Radeon 8060S loses 11% with it.
         t.deblock_strips = true;
+        if (compute_units == 128) { // RTX 4090
+            // Up to 3.3x faster at 2160p (notes/EEDI3AA.md).
+            t.eedi3_batch_mib = 448;
+            t.eedi3h_batch_mib = 640;
+        }
     }
     return t;
 }

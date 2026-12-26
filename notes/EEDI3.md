@@ -17,7 +17,7 @@ Benchmark (`--filter eedi3`, the README's config; field=3, mdis=20, vcheck=2):
 | f32 | 2019 | 345 | 5.86x |
 
 - **Batch size: as many frames as `vram/12` holds, up to 16** — a third of the core's
-  quarter-limit in-flight budget (EEDI3AA plans fewer from the same cap) — **and fewer
+  quarter-limit in-flight budget (EEDI3AA fits fewer; RTX 4090: `EEDI3AA.md`) — **and fewer
   while the copies are the limit** (`FrameBatches::follow`, 2026-12-24). fps as a share of
   vszip's, clip and mask uploaded and the output downloaded (field=0, 1080p u16, 16
   requests), with full batches / now / always single frames:

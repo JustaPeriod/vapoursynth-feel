@@ -1058,9 +1058,10 @@ inline CacheClaim::~CacheClaim() {
 }
 
 // The identity seam: VSFEEL_LIMIT_VENDOR_ID / VSFEEL_LIMIT_DEVICE_ID /
-// VSFEEL_LIMIT_DRIVER_ID / VSFEEL_LIMIT_WARPS_PER_SM force what the per-part tables see, so any GPU's
-// tuning or cache row can be pinned on any one machine. Nothing else moves: no
-// capability is affected.
+// VSFEEL_LIMIT_DRIVER_ID / VSFEEL_LIMIT_WARPS_PER_SM / VSFEEL_LIMIT_COMPUTE_UNITS
+// force what the per-part tables see, so any GPU's tuning or cache row can be
+// pinned on any one machine. No capability is affected. Outside the tables, the
+// last one only lowers the number.
 inline uint32_t vsfeel_limit_u32(const char * env, uint32_t value) {
     const int forced = env_int(env, static_cast<int>(value));
     return forced < 0 ? value : static_cast<uint32_t>(forced);

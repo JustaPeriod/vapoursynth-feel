@@ -83,6 +83,28 @@ pixels; `mask=False` → 1e-5); f16 ~1e-5 mean / ~1e-3 max with same flips;
 fractional-rfactor Point supersample cannot match (GPU/CPU phase differs 0.78;
 integer ratios unaffected).
 
+- **An RTX 4090 wants small batches** (2026-12-26): up to 640 MiB of scratch, also for
+  EEDI3H, and 448 for EEDI3 (`Tuning::eedi3h_batch_mib`, `eedi3_batch_mib`). fps with
+  frames in video memory, 16 requests, driver 595.99.02, `vram/12` (1334 MiB) / capped:
+
+  | | u16 | f32 |
+  |---|---|---|
+  | `feel_aa` at 1080p | 224 / 634 | 292 / 409 |
+  | EEDI3AA at 2160p | 140 / 426 | 259 / 347 |
+  | with `mclip` | 238 / 794 | 353 / 535 |
+  | EEDI3 at 2160p | 684 / 1786 | 1695 / 1641 |
+  | with `mclip` | 1017 / 2714 | 1712 / 2169 |
+  | EEDI3H at 2160p | 1723 / 1710 | 1465 / 1467 |
+  | with `mclip` | 2312 / 3257 | 2585 / 2492 |
+
+  VapourSynth makes frames and the buffers of `createGPUBuffer` exportable, and the row
+  pass gets slow there once many frames of a batch use both. With the export request
+  alone taken out by a Vulkan layer, EEDI3 does 1903 instead of 684 fps. Why is unknown.
+  Two other ways out lose elsewhere: a scratch that isn't exportable
+  (`allocateGPUMemory`) gains the same, but costs an RTX 3090 up to 17% and a 3060 up to
+  9%; 768 MiB for every card costs an RTX 5090 up to 29%. An RTX 4090 D was not
+  measured and keeps `vram/12`.
+
 ## Historical
 
 - **2026-12-23 — 3.2x (u16) and 3.8x (f32) faster on a Radeon 8060S at 3840x2160,
