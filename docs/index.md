@@ -13,15 +13,16 @@ pip install vapoursynth-feel[jetpack] --extra-index-url https://jaded-encoding-t
 ## Filters
 
 - **Denoising:** [BM3D](filters/bm3d.md), [DFTTest](filters/dfttest.md), [NLMeans](filters/nlmeans.md), [WNNM](filters/wnnm.md)
-- **MVUtensils:** [feel_degrain](functions/feel_degrain.md), [Super](filters/super.md), [Analyse](filters/analyse.md), [AnalyseMany](filters/analysemany.md), [Recalculate](filters/recalculate.md), [Degrain](filters/degrain.md), [Compensate](filters/compensate.md), [prefilter_to_full_range](functions/prefilter_to_full_range.md)
+- **MVUtensils:** [Analyse](filters/analyse.md), [AnalyseMany](filters/analysemany.md), [Compensate](filters/compensate.md), [Degrain](filters/degrain.md), [Recalculate](filters/recalculate.md), [Super](filters/super.md)
 - **Interpolation:** [EEDI3](filters/eedi3.md), [NNEDI3](filters/nnedi3.md)
-- **Antialiasing:** [BasedAA](filters/basedaa.md), [EEDI3AA](filters/eedi3aa.md), [feel_aa](functions/feel_aa.md)
+- **Antialiasing:** [BasedAA](filters/basedaa.md), [EEDI3AA](filters/eedi3aa.md)
 - **Debanding:** [AddNoise](filters/addnoise.md), [Deband](filters/deband.md), [DebandDetailMask](filters/debanddetailmask.md), [Grainer](filters/grainer.md)
 - **Cleanup:** [DCTFilter](filters/dctfilter.md), [Deblock](filters/deblock.md), [DeblockQED](filters/deblockqed.md), [DehaloAlpha](filters/dehaloalpha.md), [EdgeCleaner](filters/edgecleaner.md), [FineDehalo](filters/finedehalo.md), [HQDering](filters/hqdering.md)
 - **Sharpening:** [AWarp](filters/awarp.md), [AWarpSharp](filters/awarpsharp.md), [ContraSharp](filters/contrasharp.md), [FineSharp](filters/finesharp.md), [Unsharpen](filters/unsharpen.md)
 - **Blurring:** [Bilateral](filters/bilateral.md), [GaussBlur](filters/gaussblur.md)
 - **Masking:** [Hysteresis](filters/hysteresis.md), [Retinex](filters/retinex.md)
 - **Utility:** [Box](filters/box.md), [Repair](filters/repair.md)
+- **Python functions:** [feel_aa](functions/feel_aa.md), [feel_degrain](functions/feel_degrain.md), [prefilter_to_full_range](functions/prefilter_to_full_range.md)
 
 To run vs-jetpack's own functions on these filters, see [Backend](functions/backend.md).
 
